@@ -29,6 +29,7 @@ layout (set = 0, binding = 1) uniform sampler2D texelBuffer;
 layout (set = 0, binding = 2) uniform image2D dPos0;
 layout (set = 0, binding = 3) uniform image2D dPos1;
 layout (set = 0, binding = 4) uniform image2D currentDepth;
+// oldDepth wird nicht gebraucht?
 layout (set = 0, binding = 5) uniform image2D oldDepth;
 layout (set = 0, binding = 6) uniform image2D guessDepth;
 

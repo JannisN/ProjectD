@@ -13,7 +13,7 @@ struct RayPayload {
     vec3 normal;
     int hitType;
     vec3 radiance;
-    uint drawable;
+    int drawable;
 };
 
 struct AddressBuffers {
@@ -67,6 +67,7 @@ void main() {
         hitValue2.hitType = 2;
         hitValue2.radiance = vec3(0);
         hitValue2.drawable = gl_InstanceCustomIndexEXT;
+        //hitValue2.colour = vec3(drawableList.drawables[hitValue2.drawable].r);
         hitValue = hitValue2;
     }
 }

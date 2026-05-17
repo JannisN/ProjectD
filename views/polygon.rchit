@@ -49,7 +49,7 @@ struct Drawable {
     float scaleX, scaleY, scaleZ;
     float rotX, rotY, rotZ;
     float r, g, b;
-    uint modelId;
+    int modelId;
 };
 layout (set = 0, binding = 5) buffer drawableList_t {
 	Drawable drawables[];
