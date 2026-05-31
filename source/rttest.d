@@ -411,7 +411,7 @@ struct TestApp(ECS) {
 		));
 		rtPipeline.pipelineLayout = device.createPipelineLayout(
 			array(rtPipeline.descriptorSetLayout),
-			array(VkPushConstantRange(VkShaderStageFlagBits.VK_SHADER_STAGE_RAYGEN_BIT_KHR, 0, uint.sizeof * 13))
+			array(VkPushConstantRange(VkShaderStageFlagBits.VK_SHADER_STAGE_RAYGEN_BIT_KHR, 0, uint.sizeof * 11))
 		);
 		rtPipeline.descriptorSet = rtPipeline.descriptorPool.allocateSet(rtPipeline.descriptorSetLayout);
 		rtPipeline.rtPipeline = device.createRayTracingPipeline(pssci, rtsgci, 1, rtPipeline.pipelineLayout, cast(VkDeferredOperationKHR_T*)VK_NULL_HANDLE, cast(VkPipelineCache_T*)VK_NULL_HANDLE);
@@ -493,7 +493,7 @@ struct TestApp(ECS) {
 		}
 		
 		rt = instance.physicalDevices[0].hasExtensions(array("VK_KHR_swapchain", "VK_KHR_acceleration_structure", "VK_KHR_ray_tracing_pipeline", "VK_KHR_ray_query", "VK_KHR_spirv_1_4", "VK_KHR_deferred_host_operations"));
-		//rt = false;
+		rt = false;
 
 		VkPhysicalDeviceSampleLocationsPropertiesEXT sampleProperties;
 		sampleProperties.sType = VkStructureType.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT;
@@ -2972,12 +2972,24 @@ struct TestApp(ECS) {
 			*/
 		}
 		VkImageCopy[1] copies;
-		copies[0].extent = VkExtent3D(1000, 1000, 1);
+		copies[0].extent = VkExtent3D(500, 500, 1);
 		copies[0].srcSubresource.aspectMask = VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT;
 		copies[0].srcSubresource.layerCount = 1;
 		copies[0].dstSubresource.aspectMask = VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT;
 		copies[0].dstSubresource.layerCount = 1;
 		cmdBuffer.copyImage(dPosImage[0].image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
+		copies[0].dstOffset = VkOffset3D(0, 500, 1);
+		cmdBuffer.copyImage(dPosImage[1].image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
+		copies[0].dstOffset = VkOffset3D(500, 500, 1);
+		cmdBuffer.copyImage(oldDepthImage[rtTime % 2].image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
+		copies[0].dstOffset = VkOffset3D(500, 0, 1);
+		cmdBuffer.copyImage(depthGuessImage.image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
+		copies[0].dstOffset = VkOffset3D(1000, 0, 1);
+		cmdBuffer.copyImage(normalImage.image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
+		copies[0].dstOffset = VkOffset3D(1000, 500, 1);
+		cmdBuffer.copyImage(normalsImage[rtTime % 2].image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
+
+		// todo: normals
 
 		cmdBuffer.bindPipeline(graphicsPipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
 		cmdBuffer.bindDescriptorSets(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayoutGraphics, 0, array(graphicsDescriptorSet), []);
