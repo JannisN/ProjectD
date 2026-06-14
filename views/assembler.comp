@@ -450,6 +450,7 @@ void main() {
     //if (false) {
     // kann man glaube ich sehr reduzieren
     //if ((currentZ > 0.0 && currentZ < 1000.0) && neighbour != ivec2(0, 0) && !isBackground || atBorderCurrent) {
+
     if ((currentZ > 0.0 /*&& currentZ < 1000.0*/) && !isBackground) {
         // noch bewegung vom aktuellen pixel miteinberechnen
         oldPosTexture = vec2(
@@ -470,6 +471,7 @@ void main() {
     //oldPosTexture = vec2(dp0, dp1);
 
     // wegen hintergrund: soll nur sample count aktualisieren, aber nicht die farbe
+    //oldPosTexture = vec2(0, 0);
     oldColor = texture(oldColor0, oldPosTexture);// + texture(oldColor1, oldPos) / 255.0;
     int sampleCount = int(round(oldColor.a * 255.0));
     oldColor += texture(oldColor1, oldPosTexture) / 255.0;
@@ -785,7 +787,7 @@ void main() {
     }
     vec4 renderColor = newColor;
     // bei erscheinen von rand: wieso sampleCount so hoch?
-    if (closeEnough/* || true*/) {
+    if (closeEnough || true) {
         //aaFound = 1.0;
         if (adapted) {
             /*if (!atBorderOld) {
@@ -817,7 +819,7 @@ void main() {
             //sampleCount = int(round(min(sampleCount, 1 + max(0, 200 * (1 - moveSamples * 1000)))));
             //if (!isBackground)
                 //sampleCount = int(round(reduced + min(sampleCount - reduced, max(0, 1 - reduced))));
-            if (true || atBorderCurrent) {
+            if (/*true ||*/ atBorderCurrent) {
             if (sampleCount >= 256.0 / 6.0) {
                 newColor.rgb = 250.0 / 256.0 * oldColor.rgb + 6.0 / 256.0 * newColor.rgb;// + texture(oldColor1, oldPos) / 255.0;
             } else {
@@ -928,7 +930,13 @@ void main() {
 
 	    //imageStore(swapchain, ivec2(int(gl_GlobalInvocationID.x), int(gl_GlobalInvocationID.y)), vec4(neighbourDistance * angleFactor * 10.0, 1.0, 1.0, 1.0));
 	    imageStore(swapchain, ivec2(int(gl_GlobalInvocationID.x), int(gl_GlobalInvocationID.y)), fromLinear(newColor));
-    if (true || atBorderCurrent) {
+	    //imageStore(swapchain, ivec2(int(gl_GlobalInvocationID.x), int(gl_GlobalInvocationID.y)), newColor);
+    if (isBackground) {
+	    //imageStore(swapchain, ivec2(int(gl_GlobalInvocationID.x), int(gl_GlobalInvocationID.y)), vec4(1.0, 0.0, 0.0, 1.0));
+    }
+    if (currentZ > 0.0) {
+    }
+    if (atBorderCurrent) {
 	    //imageStore(swapchain, ivec2(int(gl_GlobalInvocationID.x), int(gl_GlobalInvocationID.y)), vec4(0.0, 1.0, 0.0, 1.0));
 	    //imageStore(swapchain, ivec2(int(gl_GlobalInvocationID.x), int(gl_GlobalInvocationID.y)), vec4(newCount * (1.0 - secondary), red, newCount, 1.0));
 	    //imageStore(swapchain, ivec2(int(gl_GlobalInvocationID.x), int(gl_GlobalInvocationID.y)), vec4(speed * 10, red, newCount, 1.0));

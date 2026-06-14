@@ -382,6 +382,12 @@ struct TestApp(ECS) {
 			1,
 			VkShaderStageFlagBits.VK_SHADER_STAGE_RAYGEN_BIT_KHR,
 			null
+		), VkDescriptorSetLayoutBinding(
+			10,
+			VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+			1,
+			VkShaderStageFlagBits.VK_SHADER_STAGE_RAYGEN_BIT_KHR,
+			null
 		)));
 		rtPipeline.descriptorPool = device.createDescriptorPool(0, 1, array(
 			VkDescriptorPoolSize(
@@ -402,7 +408,7 @@ struct TestApp(ECS) {
 			),
 			VkDescriptorPoolSize(
 				VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-				5
+				6
 			),
 			VkDescriptorPoolSize(
 				VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -493,7 +499,7 @@ struct TestApp(ECS) {
 		}
 		
 		rt = instance.physicalDevices[0].hasExtensions(array("VK_KHR_swapchain", "VK_KHR_acceleration_structure", "VK_KHR_ray_tracing_pipeline", "VK_KHR_ray_query", "VK_KHR_spirv_1_4", "VK_KHR_deferred_host_operations"));
-		rt = false;
+		//rt = false;
 
 		VkPhysicalDeviceSampleLocationsPropertiesEXT sampleProperties;
 		sampleProperties.sType = VkStructureType.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT;
@@ -2315,6 +2321,7 @@ struct TestApp(ECS) {
 					WriteDescriptorSet(7, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, dPosImageView[1], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL),
 					WriteDescriptorSet(8, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, oldDepthImageView[rtTime % 2], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL),
 					WriteDescriptorSet(9, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, depthGuessImageView, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL),
+					WriteDescriptorSet(10, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, normalsImageView[rtTime % 2], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL),
 				));
 				cmdBuffer.bindPipeline(rtPipeline.rtPipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR);
 				cmdBuffer.bindDescriptorSets(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, rtPipeline.pipelineLayout, 0, array(rtPipeline.descriptorSet), []);
@@ -2490,7 +2497,7 @@ struct TestApp(ECS) {
 				)
 			);
 			descriptorSet.write(array!VkWriteDescriptorSet(
-				WriteDescriptorSet(0, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, swapchainViews[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL),
+				WriteDescriptorSet(0, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, renderImageView, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL),
 				WriteDescriptorSet(1, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, blurredImageView, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL),
 				WriteDescriptorSet(2, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, normalImageView, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL),
 				WriteDescriptorSet(3, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, depthImageView, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL),
@@ -2723,6 +2730,9 @@ struct TestApp(ECS) {
 			}
 			sampleLoc.x = uniform(sampleLocationRange[0], sampleLocationRange[1], rnd);
 			sampleLoc.y = uniform(sampleLocationRange[0], sampleLocationRange[1], rnd);
+
+			//sampleLoc.x = (rtTime % 3 - 1) * 0.5;
+			//sampleLoc.y = (rtTime / 3 % 3 - 1) * 0.5;
 			//sampleLoc.x = (passedTime * 17.2183 - trunc(passedTime * 17.2183)) * sampleLocationRange[1];
 			//writeln(sampleLoc.x, " ", sampleLoc.y);
 
@@ -2913,7 +2923,8 @@ struct TestApp(ECS) {
 				)
 			);
 		}
-		if (!rt) {
+		//if (!rt) {
+		{
 			/*rasterizer.descriptorSet.write(WriteDescriptorSet(1, VkDescriptorType.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sampler, swapchainViews[lastImageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
 			rasterizer.descriptorSet.write(WriteDescriptorSet(2, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, dPosImageView[0], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
 			rasterizer.descriptorSet.write(WriteDescriptorSet(3, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, dPosImageView[1], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
@@ -2972,11 +2983,15 @@ struct TestApp(ECS) {
 			*/
 		}
 		VkImageCopy[1] copies;
-		copies[0].extent = VkExtent3D(500, 500, 1);
+		copies[0].extent = VkExtent3D(capabilities.currentExtent.width / 2, capabilities.currentExtent.height, 1);
 		copies[0].srcSubresource.aspectMask = VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT;
 		copies[0].srcSubresource.layerCount = 1;
 		copies[0].dstSubresource.aspectMask = VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT;
 		copies[0].dstSubresource.layerCount = 1;
+		cmdBuffer.copyImage(renderImage.image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
+
+		/*
+		copies[0].extent = VkExtent3D(500, 500, 1);
 		cmdBuffer.copyImage(dPosImage[0].image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
 		copies[0].dstOffset = VkOffset3D(0, 500, 1);
 		cmdBuffer.copyImage(dPosImage[1].image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
@@ -2988,6 +3003,7 @@ struct TestApp(ECS) {
 		cmdBuffer.copyImage(normalImage.image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
 		copies[0].dstOffset = VkOffset3D(1000, 500, 1);
 		cmdBuffer.copyImage(normalsImage[rtTime % 2].image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
+		*/
 
 		// todo: normals
 
