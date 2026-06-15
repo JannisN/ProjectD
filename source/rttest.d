@@ -89,7 +89,7 @@ struct TestApp(ECS) {
 
 			import std.math.trigonometry;
 			Drawable drawable;
-			drawable.pos = Tensor!(float, 3)(2.0 * sin(passedTime), 1.0, 2.0 * cos(passedTime));
+			drawable.pos = Tensor!(float, 3)(2.0 * sin(passedTime), 1, 2.0 * cos(passedTime));
 			drawable.dpos = Tensor!(float, 3)(0, 0, 0);
 			drawable.scale = Tensor!(float, 3)(1, 1, 1);
 			drawable.rot = Tensor!(float, 3)(0, 0, 0);
@@ -1000,15 +1000,27 @@ struct TestApp(ECS) {
 			1,
 			VkShaderStageFlagBits.VK_SHADER_STAGE_COMPUTE_BIT,
 			null
+		), VkDescriptorSetLayoutBinding(
+			13,
+			VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+			1,
+			VkShaderStageFlagBits.VK_SHADER_STAGE_COMPUTE_BIT,
+			null
+		), VkDescriptorSetLayoutBinding(
+			14,
+			VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+			1,
+			VkShaderStageFlagBits.VK_SHADER_STAGE_COMPUTE_BIT,
+			null
 		)));
-		imageAssembler.pipelineLayout = device.createPipelineLayout(array(imageAssembler.descriptorSetLayout), array(VkPushConstantRange(VkShaderStageFlagBits.VK_SHADER_STAGE_COMPUTE_BIT, 0, uint.sizeof * 8)));
+		imageAssembler.pipelineLayout = device.createPipelineLayout(array(imageAssembler.descriptorSetLayout), array(VkPushConstantRange(VkShaderStageFlagBits.VK_SHADER_STAGE_COMPUTE_BIT, 0, int.sizeof * 9)));
 		imageAssembler.computePipeline = device.createComputePipeline(imageAssembler.computeShader, "main", imageAssembler.pipelineLayout,
 			array(VkSpecializationMapEntry(0, 0, 4), VkSpecializationMapEntry(1, 4, 4), VkSpecializationMapEntry(2, 8, 4)),
 			12, localWorkGroupSize.ptr, null);
 		imageAssembler.descriptorPool = device.createDescriptorPool(0, 1, array(
 			VkDescriptorPoolSize(
 				VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-				11
+				13
 			),
 			VkDescriptorPoolSize(
 				VkDescriptorType.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -1818,6 +1830,28 @@ struct TestApp(ECS) {
 						1
 					)
 				);
+
+				lightingImage[i][j] = AllocatedResource!Image(device.createImage(0, VkImageType.VK_IMAGE_TYPE_2D, VkFormat.VK_FORMAT_B8G8R8A8_UNORM, VkExtent3D(capabilities.currentExtent.width, capabilities.currentExtent.height, 1), 1, 1, VkSampleCountFlagBits.VK_SAMPLE_COUNT_1_BIT, VkImageTiling.VK_IMAGE_TILING_OPTIMAL, VkImageUsageFlagBits.VK_IMAGE_USAGE_SAMPLED_BIT | VkImageUsageFlagBits.VK_IMAGE_USAGE_STORAGE_BIT | VkImageUsageFlagBits.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VkImageUsageFlagBits.VK_IMAGE_USAGE_TRANSFER_DST_BIT, VkImageLayout.VK_IMAGE_LAYOUT_UNDEFINED));
+				memoryAllocator.allocate(lightingImage[i][j], VkMemoryPropertyFlagBits.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+				lightingImageView[i][j] = ImageView(
+					device,
+					lightingImage[i][j],
+					VkImageViewType.VK_IMAGE_VIEW_TYPE_2D,
+					VkFormat.VK_FORMAT_B8G8R8A8_UNORM,
+					VkComponentMapping(
+						VkComponentSwizzle.VK_COMPONENT_SWIZZLE_IDENTITY,
+						VkComponentSwizzle.VK_COMPONENT_SWIZZLE_IDENTITY,
+						VkComponentSwizzle.VK_COMPONENT_SWIZZLE_IDENTITY,
+						VkComponentSwizzle.VK_COMPONENT_SWIZZLE_IDENTITY
+					),
+					VkImageSubresourceRange(
+						VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT,
+						0,
+						1,
+						0,
+						1
+					)
+				);
 			}
 		}
 		for (int i = 0; i < 2; i++) {
@@ -2007,6 +2041,38 @@ struct TestApp(ECS) {
 					VkImageLayout.VK_IMAGE_LAYOUT_UNDEFINED,
 					VkImageLayout.VK_IMAGE_LAYOUT_GENERAL,
 					dPosImage[1],
+					VkImageSubresourceRange(VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1)
+				),
+				imageMemoryBarrier(
+					0,
+					0,
+					VkImageLayout.VK_IMAGE_LAYOUT_UNDEFINED,
+					VkImageLayout.VK_IMAGE_LAYOUT_GENERAL,
+					lightingImage[0][0],
+					VkImageSubresourceRange(VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1)
+				),
+				imageMemoryBarrier(
+					0,
+					0,
+					VkImageLayout.VK_IMAGE_LAYOUT_UNDEFINED,
+					VkImageLayout.VK_IMAGE_LAYOUT_GENERAL,
+					lightingImage[0][1],
+					VkImageSubresourceRange(VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1)
+				),
+				imageMemoryBarrier(
+					0,
+					0,
+					VkImageLayout.VK_IMAGE_LAYOUT_UNDEFINED,
+					VkImageLayout.VK_IMAGE_LAYOUT_GENERAL,
+					lightingImage[1][0],
+					VkImageSubresourceRange(VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1)
+				),
+				imageMemoryBarrier(
+					0,
+					0,
+					VkImageLayout.VK_IMAGE_LAYOUT_UNDEFINED,
+					VkImageLayout.VK_IMAGE_LAYOUT_GENERAL,
+					lightingImage[1][1],
 					VkImageSubresourceRange(VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1)
 				),
 				imageMemoryBarrier(
@@ -2943,10 +3009,12 @@ struct TestApp(ECS) {
 			imageAssembler.descriptorSet.write(WriteDescriptorSet(10, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, renderImageView, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
 			imageAssembler.descriptorSet.write(WriteDescriptorSet(11, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, normalsImageView[rtTime % 2], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
 			imageAssembler.descriptorSet.write(WriteDescriptorSet(12, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, normalsImageView[(rtTime + 1) % 2], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
+			imageAssembler.descriptorSet.write(WriteDescriptorSet(13, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, lightingImageView[rtTime % 2][0], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
+			imageAssembler.descriptorSet.write(WriteDescriptorSet(14, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, lightingImageView[(rtTime + 1) % 2][0], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
 			//));
 			
 			cmdBuffer.bindPipeline(imageAssembler.computePipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE);
-			uint[8] pushConstants;
+			uint[9] pushConstants;
 			pushConstants[0] = 0;
 			pushConstants[1] = 0;
 			pushConstants[2] = capabilities.currentExtent.width;
@@ -2955,6 +3023,7 @@ struct TestApp(ECS) {
 			pushConstants[5] = capabilities.currentExtent.height / 3;
 			pushConstants[6] = rtTime % 3;
 			pushConstants[7] = 0;
+			pushConstants[8] = rt;
 			cmdBuffer.bindDescriptorSets(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE, imageAssembler.pipelineLayout, 0, array(imageAssembler.descriptorSet), []);
 			cmdBuffer.pushConstants(imageAssembler.pipelineLayout, VkShaderStageFlagBits.VK_SHADER_STAGE_COMPUTE_BIT, 0, uint.sizeof * 8, pushConstants.ptr);
 			//cmdBuffer.dispatch(capabilities.currentExtent.width, capabilities.currentExtent.height, 1);
@@ -2988,7 +3057,8 @@ struct TestApp(ECS) {
 		copies[0].srcSubresource.layerCount = 1;
 		copies[0].dstSubresource.aspectMask = VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT;
 		copies[0].dstSubresource.layerCount = 1;
-		cmdBuffer.copyImage(renderImage.image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
+		//cmdBuffer.copyImage(renderImage.image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
+		cmdBuffer.copyImage(lightingImage[(rtTime + 1) % 2][0].image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
 
 		/*
 		copies[0].extent = VkExtent3D(500, 500, 1);
@@ -3219,6 +3289,8 @@ struct TestApp(ECS) {
 	Framebuffer[2] firstFramebuffer;
 	AllocatedResource!Image renderImage;
 	ImageView renderImageView;
+	AllocatedResource!Image[2][2] lightingImage;
+	ImageView[2][2] lightingImageView;
 }
 
 struct Aabb {

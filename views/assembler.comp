@@ -40,6 +40,7 @@ layout (push_constant) uniform mypc_t {
     int borderX, borderY;
     int time;
     int secondaryTime;
+    bool rt;
 } mypc;
 
 layout (set = 0, binding = 0) uniform image2D swapchain;
@@ -56,6 +57,8 @@ layout (set = 0, binding = 9) uniform image2D guessDepth;
 layout (set = 0, binding = 10) uniform image2D renderImage;
 layout (set = 0, binding = 11) uniform image2D currentNormal;
 layout (set = 0, binding = 12) uniform image2D oldNormal;
+layout (set = 0, binding = 13) uniform image2D oldLighting;
+layout (set = 0, binding = 14) uniform image2D newLighting;
 
 
 ivec4 packFloatToVec4i(const float value) {
@@ -204,6 +207,7 @@ void main() {
             round(height * (-1.0 / 2.0 / height + dp1) / float(height - 1) * float(height)) 
             //round(height * ndp1 - neighbour.y)
         );
+    ivec2 altPosInt = oldPosInt;
 
 
     //oldPos = vec2(gl_GlobalInvocationID.x / float(mypc.toX), gl_GlobalInvocationID.y / float(mypc.toY));
@@ -276,6 +280,7 @@ void main() {
     float angleFactor = -dot(normal.xyz, camNormal);
 
     bool found = false;
+    bool foundStrict = false;
     // noch normalen checken evtl?
     if (abs(oldZ - guessZ) * angleFactor <= 0.1) {
         found = true;
@@ -283,10 +288,17 @@ void main() {
     // noch nicht ganz perfekt
     if (dp0 <= 0 || dp0 > 1 || dp1 <= 0 || dp1 > 1) {
         found = false;
+        foundStrict = false;
     }
     if (oldPosInt.x < 0 || oldPosInt.x >= width || oldPosInt.y < 0 || oldPosInt.y >= height) {
         found = false;
+        foundStrict = false;
     }
+
+    if (abs(oldZ - guessZ) * angleFactor <= 0.1 && length(oldN - currentN) < 0.05) {
+        foundStrict = true;
+    }
+
     /*if (dot(currentN, oldN) < 0.95) {
         modDistance = 100;
     }*/
@@ -472,6 +484,34 @@ void main() {
 
     // wegen hintergrund: soll nur sample count aktualisieren, aber nicht die farbe
     //oldPosTexture = vec2(0, 0);
+
+    vec4 lightingOld;
+    vec4 lightingNew;
+    // nachbar nehmen geht noch nicht korrekt
+    // im vorherigen bild schauen bei den nachbarn ob diese die korrekte guessZ und normal hat
+    // ab und zu noch kein aa bei rt, hat das mit dem background zu tun? oder ist der effekt auch im rasterizer dabei?
+    // teilweise werden die farben gegenüber am rand genommen?
+    if (!foundStrict && nbFound) {
+        altPosInt -= neighbour;
+    }
+    if (foundStrict/* || nbFound*/) {
+        lightingOld = imageLoad(oldLighting, altPosInt);
+        int sampleCount = int(round(lightingOld.a * 255.0));
+        if (sampleCount >= 256.0 / 6.0) {
+            newColor.rgb = 250.0 / 256.0 * lightingOld.rgb + 6.0 / 256.0 * newColor.rgb;// + texture(oldColor1, oldPos) / 255.0;
+        } else {
+            float f = 1.0 / float(sampleCount);
+            newColor.rgb = (1.0 - f) * lightingOld.rgb + f * newColor.rgb;// + texture(oldColor1, oldPos) / 255.0;
+            //newCount = float(sampleCount) / 255.0;
+        }
+        lightingNew.rgb = newColor.rgb;
+        lightingNew.a = float(sampleCount + 1) / 255.0;
+    } else {
+        lightingNew.rgb = newColor.rgb;
+        lightingNew.a = 1.0 / 255.0;
+    }
+	imageStore(newLighting, ivec2(int(gl_GlobalInvocationID.x), int(gl_GlobalInvocationID.y)), lightingNew);
+
     oldColor = texture(oldColor0, oldPosTexture);// + texture(oldColor1, oldPos) / 255.0;
     int sampleCount = int(round(oldColor.a * 255.0));
     oldColor += texture(oldColor1, oldPosTexture) / 255.0;

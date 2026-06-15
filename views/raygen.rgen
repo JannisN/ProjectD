@@ -260,7 +260,7 @@ void main() {
                 //vec3 randomNormal = sphereDistribution(noise3D(randomId, seed, i + j * 2 * pathLength), noise3D(randomId, seed, pathLength + i + j * 2 * pathLength)); 
                 vec3 newDir = normalize(randomNormal + hitValue.normal);
                 attenuation = attenuation * hitValue.colour;
-                traceRayEXT(topLevelAS, gl_RayFlagsOpaqueEXT, 0xff, 0, 0, 0, hitPos + hitValue.normal * 0.001, tmin, newDir, tmax, 0);
+                traceRayEXT(topLevelAS, gl_RayFlagsOpaqueEXT, 0xff, 0, 0, 0, hitPos + hitValue.normal * 0.00001, tmin, newDir, tmax, 0);
                 radiance += hitValue.radiance * attenuation;
                 if (hitValue.hitType == 0) {
                     miss = true;
