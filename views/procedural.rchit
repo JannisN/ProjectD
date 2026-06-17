@@ -66,6 +66,11 @@ void main() {
         hitValue2.normal = normalize(worldPos - origin);
         hitValue2.hitType = 2;
         hitValue2.radiance = vec3(0);
+        if (gl_InstanceCustomIndexEXT % 2 == 0) {
+            hitValue2.colour *= 2.0;
+            hitValue2.radiance = 2.0 * vec3(drawable.r, drawable.g, drawable.b);
+        }
+        //hitValue2.radiance = vec3(0);
         hitValue2.drawable = gl_InstanceCustomIndexEXT;
         //hitValue2.colour = vec3(drawableList.drawables[hitValue2.drawable].r);
         hitValue = hitValue2;

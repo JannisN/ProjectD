@@ -684,8 +684,9 @@ struct VectorList(alias BaseVector, T) {
 					vector.resize(defaultLength);
 					empty.resize(defaultLength);
 				} else {
-					vector.resize(vector.length * 2);
-					empty.resize(vector.length * 2);
+					size_t newLength = vector.length * 2;
+					vector.resize(newLength);
+					empty.resize(newLength);
 				}
 			}
 			length++;
@@ -705,8 +706,9 @@ struct VectorList(alias BaseVector, T) {
 					vector.resize(defaultLength);
 					empty.resize(defaultLength);
 				} else {
-					vector.resize(vector.length * 2);
-					empty.resize(vector.length * 2);
+					size_t newLength = vector.length * 2;
+					vector.resize(newLength);
+					empty.resize(newLength);
 				}
 			}
 			length++;
@@ -728,8 +730,9 @@ struct VectorList(alias BaseVector, T) {
 					vector.resize(defaultLength);
 					empty.resize(defaultLength);
 				} else {
-					vector.resize(vector.length * 2);
-					empty.resize(vector.length * 2);
+					size_t newLength = vector.length * 2;
+					vector.resize(newLength);
+					empty.resize(newLength);
 				}
 			}
 			length++;
@@ -749,8 +752,9 @@ struct VectorList(alias BaseVector, T) {
 					vector.resize(defaultLength);
 					empty.resize(defaultLength);
 				} else {
-					vector.resize(vector.length * 2);
-					empty.resize(vector.length * 2);
+					size_t newLength = vector.length * 2;
+					vector.resize(newLength);
+					empty.resize(newLength);
 				}
 			}
 			length++;

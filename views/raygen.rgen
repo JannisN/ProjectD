@@ -219,7 +219,8 @@ void main() {
         for (int j = 0; j < repeats; j++) {
             hitValue.pos = firstPos;
             hitValue.normal = firstNormal;
-            hitValue.radiance = vec3(0);
+            hitValue.radiance = radiance;
+            //hitValue.radiance = vec3(0);
             hitValue.colour = firstColour;
             attenuation = vec3(1, 1, 1);
             miss = false;
@@ -265,6 +266,11 @@ void main() {
                 if (hitValue.hitType == 0) {
                     miss = true;
                 }
+                /*
+                if (hitValue.hitType == 2) {
+                    radiance = hitValue.radiance;
+                }
+                */
             }
         }
     } else {

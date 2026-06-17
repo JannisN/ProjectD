@@ -41,8 +41,10 @@ struct TestApp(ECS) {
 
 		enum string cubeCode = import("cube.wobj");
 		enum string sphereCode = import("sphere.wobj");
+		enum string objCode = import("wand2.wobj");
 		cubeModel = models.add().add!WavefrontModel(cubeCode).entityId;
 		sphereModel = models.add().add!WavefrontModel(sphereCode).add!ProceduralModel(0, array(-1.0f, -1.0f, -1.0f), array(1.0f, 1.0f, 1.0f)).entityId;
+		objModel = models.add().add!WavefrontModel(objCode).entityId;
 
 		cmdBuffer.begin();
 		updateModels(cmdBuffer);
@@ -56,7 +58,7 @@ struct TestApp(ECS) {
 		fence.reset();
 		
 		Drawable drawable;
-		drawable.pos = Tensor!(float, 3)(0, -5, 0);
+		drawable.pos = Tensor!(float, 3)(0, -5, -7);
 		drawable.dpos = Tensor!(float, 3)(0, 0, 0);
 		drawable.scale = Tensor!(float, 3)(5, 5, 5);
 		drawable.rot = Tensor!(float, 3)(0, 0, 0);
@@ -64,16 +66,26 @@ struct TestApp(ECS) {
 		drawable.modelId = cast(uint)cubeModel;
 
 		Drawable drawable2;
-		drawable2.pos = Tensor!(float, 3)(0, 0, 15);
+		drawable2.pos = Tensor!(float, 3)(0, 0, 14);
 		drawable2.dpos = Tensor!(float, 3)(0, 0, 0);
-		drawable2.scale = Tensor!(float, 3)(5, 5, 5);
+		drawable2.scale = Tensor!(float, 3)(5, 5, 4);
 		drawable2.rot = Tensor!(float, 3)(0, 0, 0);
-		drawable2.rgb = Tensor!(float, 3)(0.8, 0.8, 0.8);
+		drawable2.rgb = Tensor!(float, 3)(1.0, 0.7, 0.7);
 		drawable2.modelId = cast(uint)cubeModel;
+
+		Drawable drawable3;
+		drawable3.pos = Tensor!(float, 3)(0, -1.5, 10);
+		drawable3.dpos = Tensor!(float, 3)(0, 0, 0);
+		drawable3.scale = Tensor!(float, 3)(1, 1, 1);
+		drawable3.rot = Tensor!(float, 3)(0, 0, 0);
+		drawable3.rgb = Tensor!(float, 3)(1.0, 1.0, 1.0);
+		drawable3.modelId = cast(uint)objModel;
+
 		objects.add().add!Drawable(drawable);
 		objects.add().add!Drawable(drawable2);
+		objects.add().add!Drawable(drawable3);
 
-		//rnd = Random(42);
+		rnd = Random(42);
 	}
 	void receive(MouseButtonEvent event) {
 		writeln("event");
@@ -81,22 +93,38 @@ struct TestApp(ECS) {
 			import core.stdc.stdio;
 			char[20] fval;
 			snprintf(fval.ptr, 20, "Die Zeit ist:\n%f", passedTime);
-            dynEcs.getComponent!Text(timeCounter).text = String(fval);
-            dynEcs.getComponent!Text(timeCounter).x = -1;
-            dynEcs.getComponent!Text(timeCounter).y = -1;
-            dynEcs.getComponent!Text(timeCounter).scale = 1;
-			//rtTime++;
+			if (event.button == MouseButton.right) {
+				dynEcs.getComponent!Text(timeCounter).text = String(fval);
+				dynEcs.getComponent!Text(timeCounter).x = -1;
+				dynEcs.getComponent!Text(timeCounter).y = -1;
+				dynEcs.getComponent!Text(timeCounter).scale = 1;
+				//rtTime++;
 
-			import std.math.trigonometry;
-			Drawable drawable;
-			drawable.pos = Tensor!(float, 3)(2.0 * sin(passedTime), 1, 2.0 * cos(passedTime));
-			drawable.dpos = Tensor!(float, 3)(0, 0, 0);
-			drawable.scale = Tensor!(float, 3)(1, 1, 1);
-			drawable.rot = Tensor!(float, 3)(0, 0, 0);
-			//drawable.rgb = Tensor!(float, 3)(0.0, 0.0, 0.0);
-			drawable.rgb = Tensor!(float, 3)(0.0, 1.0, 1.0);
-			drawable.modelId = cast(uint)sphereModel;
-			objects.add().add!Drawable(drawable);
+				import std.math.trigonometry;
+				Drawable drawable;
+				drawable.pos = Tensor!(float, 3)(2.0 * sin(passedTime), 1, 2.0 * cos(passedTime));
+				drawable.dpos = Tensor!(float, 3)(0, 0, 0);
+				drawable.scale = Tensor!(float, 3)(1, 1, 1);
+				drawable.rot = Tensor!(float, 3)(0, 0, 0);
+				//drawable.rgb = Tensor!(float, 3)(0.0, 0.0, 0.0);
+				drawable.rgb = Tensor!(float, 3)(0.0, 1.0, 1.0);
+				drawable.modelId = cast(uint)sphereModel;
+				objects.add().add!Drawable(drawable);
+			} else {
+				Tensor!(float, 3) rgb;
+				rgb[0] = uniform(sampleLocationRange[0], sampleLocationRange[1], rnd);
+				rgb[1] = uniform(sampleLocationRange[0], sampleLocationRange[1], rnd);
+				rgb[2] = uniform(sampleLocationRange[0], sampleLocationRange[1], rnd);
+
+				Drawable drawable;
+				drawable.pos = Tensor!(float, 3)(pos[0], pos[1], pos[2]);
+				drawable.dpos = Tensor!(float, 3)(0, 0, 0);
+				drawable.scale = Tensor!(float, 3)(1, 1, 1);
+				drawable.rot = Tensor!(float, 3)(0, 0, 0);
+				drawable.rgb = Tensor!(float, 3)(rgb[0], rgb[1], rgb[2]);
+				drawable.modelId = cast(uint)sphereModel;
+				objects.add().add!Drawable(drawable);
+			}
 		}
 	}
 	void receive(WindowResizeEvent event) {
@@ -565,7 +593,7 @@ struct TestApp(ECS) {
 		writeln(instance.physicalDevices[0].properties.limits.maxComputeWorkGroupSize[1]);
 		writeln(instance.physicalDevices[0].properties.limits.maxComputeWorkGroupSize[2]);
 
-		VkMemoryAllocateFlagsInfo flagsInfo;
+		// grosses problem! in shader list ist der pointer zu flagsinfo gespeichert statt die struktur selbst! -> crash wenn flagsinfo nicht global exisitert
 		flagsInfo.sType = VkStructureType.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
 		flagsInfo.flags = VkMemoryAllocateFlagBits.VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
 
@@ -1012,6 +1040,18 @@ struct TestApp(ECS) {
 			1,
 			VkShaderStageFlagBits.VK_SHADER_STAGE_COMPUTE_BIT,
 			null
+		), VkDescriptorSetLayoutBinding(
+			15,
+			VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+			1,
+			VkShaderStageFlagBits.VK_SHADER_STAGE_COMPUTE_BIT,
+			null
+		), VkDescriptorSetLayoutBinding(
+			16,
+			VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+			1,
+			VkShaderStageFlagBits.VK_SHADER_STAGE_COMPUTE_BIT,
+			null
 		)));
 		imageAssembler.pipelineLayout = device.createPipelineLayout(array(imageAssembler.descriptorSetLayout), array(VkPushConstantRange(VkShaderStageFlagBits.VK_SHADER_STAGE_COMPUTE_BIT, 0, int.sizeof * 9)));
 		imageAssembler.computePipeline = device.createComputePipeline(imageAssembler.computeShader, "main", imageAssembler.pipelineLayout,
@@ -1020,7 +1060,7 @@ struct TestApp(ECS) {
 		imageAssembler.descriptorPool = device.createDescriptorPool(0, 1, array(
 			VkDescriptorPoolSize(
 				VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-				13
+				15
 			),
 			VkDescriptorPoolSize(
 				VkDescriptorType.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -2211,8 +2251,8 @@ struct TestApp(ECS) {
 		}
 		
 		//pos[0] = 10 * sin(passedTime);
-		if (objects.getComponentEntityIds!Drawable().length >= 3) {
-			auto entity = objects.getEntity(objects.getComponentEntityIds!Drawable()[2]);
+		if (objects.getComponentEntityIds!Drawable().length >= 4) {
+			auto entity = objects.getEntity(objects.getComponentEntityIds!Drawable()[3]);
 			//entity.get!Drawable().pos = Tensor!(float, 3)(sin(passedTime), 1, cos(passedTime));
 			// nachher noch umstellen dass shader dt bekommt
 			entity.get!Drawable().dpos[0] = (sin(passedTime) - entity.get!Drawable().pos[0])/* / dt*/;
@@ -3010,7 +3050,9 @@ struct TestApp(ECS) {
 			imageAssembler.descriptorSet.write(WriteDescriptorSet(11, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, normalsImageView[rtTime % 2], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
 			imageAssembler.descriptorSet.write(WriteDescriptorSet(12, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, normalsImageView[(rtTime + 1) % 2], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
 			imageAssembler.descriptorSet.write(WriteDescriptorSet(13, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, lightingImageView[rtTime % 2][0], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
-			imageAssembler.descriptorSet.write(WriteDescriptorSet(14, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, lightingImageView[(rtTime + 1) % 2][0], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
+			imageAssembler.descriptorSet.write(WriteDescriptorSet(14, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, lightingImageView[rtTime % 2][1], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
+			imageAssembler.descriptorSet.write(WriteDescriptorSet(15, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, lightingImageView[(rtTime + 1) % 2][0], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
+			imageAssembler.descriptorSet.write(WriteDescriptorSet(16, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, lightingImageView[(rtTime + 1) % 2][1], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
 			//));
 			
 			cmdBuffer.bindPipeline(imageAssembler.computePipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE);
@@ -3058,7 +3100,7 @@ struct TestApp(ECS) {
 		copies[0].dstSubresource.aspectMask = VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT;
 		copies[0].dstSubresource.layerCount = 1;
 		//cmdBuffer.copyImage(renderImage.image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
-		cmdBuffer.copyImage(lightingImage[(rtTime + 1) % 2][0].image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
+		//cmdBuffer.copyImage(lightingImage[(rtTime + 1) % 2][0].image, swapchain.images[imageIndex], VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, copies);
 
 		/*
 		copies[0].extent = VkExtent3D(500, 500, 1);
@@ -3268,6 +3310,7 @@ struct TestApp(ECS) {
 	Tlas tlas;
 	size_t cubeModel;
 	size_t sphereModel;
+	size_t objModel;
 	uint lastImageIndex;
 
 	Random rnd;
@@ -3291,6 +3334,8 @@ struct TestApp(ECS) {
 	ImageView renderImageView;
 	AllocatedResource!Image[2][2] lightingImage;
 	ImageView[2][2] lightingImageView;
+	
+	VkMemoryAllocateFlagsInfo flagsInfo;
 }
 
 struct Aabb {
