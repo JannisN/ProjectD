@@ -391,7 +391,7 @@ struct TestApp(ECS) {
 		// und sollte daher eine spezielle liste sein die mehrere anzahl an components enthält pro listeneintrag
 		// zweite update funktion für shader list so dass alles kopiert wird, bzw zweite shaderlist die mit view arbeitet
 		foreach (e; dynEcs.getView!(Circle).iterate) {
-			import std.math.trigonometry;
+			import core.stdc.math : sin;
 			dynEcs.entities[e].get!Circle.x = 5 + sin(10.0 * passedTime);
 		}
 		uint imageIndex = swapchain.aquireNextImage(/*semaphore*/null, fence);
@@ -654,7 +654,7 @@ struct TestDestructor {
 }
 
 version(unittest) {} else {
-	void main1() {
+	void main() {
 		StaticViewECS!(
 			TypeSeqStruct!(
 				TypeSeqStruct!(CpuLocal!Image),

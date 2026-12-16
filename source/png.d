@@ -1,6 +1,6 @@
 module png;
 
-import std.stdio;
+import functions : write, writeln;
 
 private extern(C) char* stbi_load_from_memory(char*, int, int*, int*, int*, int);
 //private extern(C) char* stbi_load(char*, int*, int*, int*, int);

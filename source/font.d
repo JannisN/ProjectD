@@ -1,5 +1,5 @@
 module font;
-
+import functions : to;
 import utils;
 
 struct BitfontLetter {
@@ -64,7 +64,6 @@ struct AsciiBitfont {
 				pos++;
 				if (xmlFont[pos .. pos + 5] == "Font ") {
 					pos += 5;
-					import std.conv : to;
 					while (xmlFont[pos .. pos + 7] != "height=") {
 						pos++;
 					}
@@ -82,7 +81,6 @@ struct AsciiBitfont {
 					uint width;
 					uint offsetX, offsetY;
 					uint texX, texY, texWidth, texHeight;
-					import std.conv : to;
 					while (xmlFont[pos] != '>') {
 						if (xmlFont[pos .. pos + 6] == "width=") {
 							pos += 7;
