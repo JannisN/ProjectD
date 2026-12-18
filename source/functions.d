@@ -53,6 +53,52 @@ version (Desktop) {
 		return r;
 	}
 
+	// to!float / to!double (string); uses strtod on a null-terminated copy
+	T to(T, S : const(char)[])(S s) if (__traits(isFloating, T)) {
+		import core.stdc.stdlib : strtod;
+		char[64] stackBuf;
+		char* p = stackBuf.ptr;
+		if (s.length >= stackBuf.length) p = cast(char*) malloc(s.length + 1);
+		memcpy(p, s.ptr, s.length);
+		p[s.length] = 0;
+		double r = strtod(p, null);
+		if (p !is stackBuf.ptr) free(p);
+		return cast(T) r;
+	}
+
+	// replacement for std.bitmanip.bitfields: mixin(bitfields!(uint, "a", 24, uint, "b", 8, ...));
+	// fields are packed from the least significant bit, total width must be 8, 16, 32 or 64
+	private string bitfieldNum(ulong n) {
+		string r;
+		do {
+			r = cast(char) ('0' + n % 10) ~ r;
+			n /= 10;
+		} while (n);
+		return r;
+	}
+	string bitfields(Fields...)() {
+		static assert(Fields.length % 3 == 0, "bitfields expects (type, name, width) triples");
+		ulong total = 0;
+		static foreach (i; 0 .. Fields.length / 3) {
+			total += Fields[i * 3 + 2];
+		}
+		string storage = total == 8 ? "ubyte" : total == 16 ? "ushort" : total == 32 ? "uint" : total == 64 ? "ulong" : "";
+		assert(storage.length, "bitfields: total width must be 8, 16, 32 or 64");
+		string code = storage ~ " _bitfields;\n";
+		ulong offset = 0;
+		static foreach (i; 0 .. Fields.length / 3) {{
+			enum string name = Fields[i * 3 + 1];
+			enum ulong width = Fields[i * 3 + 2];
+			string type = Fields[i * 3].stringof;
+			string mask = bitfieldNum((width == 64) ? ulong.max : ((1UL << width) - 1));
+			string off = bitfieldNum(offset);
+			code ~= "@property " ~ type ~ " " ~ name ~ "() const { return cast(" ~ type ~ ") ((_bitfields >> " ~ off ~ ") & " ~ mask ~ "UL); }\n";
+			code ~= "@property void " ~ name ~ "(" ~ type ~ " v) { _bitfields = cast(typeof(_bitfields)) ((_bitfields & ~(" ~ mask ~ "UL << " ~ off ~ ")) | ((cast(ulong) v & " ~ mask ~ "UL) << " ~ off ~ ")); }\n";
+			offset += width;
+		}}
+		return code;
+	}
+
 	private extern(C) int clock_gettime(int clk, void* ts);
 	private extern(C) int printf(const(char)*, ...);
 	private extern(C) int putchar(int);

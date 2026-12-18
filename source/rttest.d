@@ -12,9 +12,13 @@ import font;
 import ecs2;
 import wavefront;
 import tensor;
-import std.mathspecial;
-import std.random;
-import core.internal.container.common;
+import core.stdc.stdlib : rand, srand, RAND_MAX;
+//import core.internal.container.common;
+
+/// Uniform random float in [lo, hi), based on C rand().
+float uniformRand(float lo, float hi) {
+	return lo + (hi - lo) * (rand() / (RAND_MAX + 1.0));
+}
 
 struct TestApp(ECS) {
 	ECS* ecs;
@@ -85,7 +89,7 @@ struct TestApp(ECS) {
 		objects.add().add!Drawable(drawable2);
 		objects.add().add!Drawable(drawable3);
 
-		rnd = Random(42);
+		srand(42);
 	}
 	void receive(MouseButtonEvent event) {
 		writeln("event");
@@ -100,7 +104,7 @@ struct TestApp(ECS) {
 				dynEcs.getComponent!Text(timeCounter).scale = 1;
 				//rtTime++;
 
-				import std.math.trigonometry;
+				import core.stdc.math : sin, cos;
 				Drawable drawable;
 				drawable.pos = Tensor!(float, 3)(2.0 * sin(passedTime), 1, 2.0 * cos(passedTime));
 				drawable.dpos = Tensor!(float, 3)(0, 0, 0);
@@ -112,9 +116,9 @@ struct TestApp(ECS) {
 				objects.add().add!Drawable(drawable);
 			} else {
 				Tensor!(float, 3) rgb;
-				rgb[0] = uniform(sampleLocationRange[0], sampleLocationRange[1], rnd);
-				rgb[1] = uniform(sampleLocationRange[0], sampleLocationRange[1], rnd);
-				rgb[2] = uniform(sampleLocationRange[0], sampleLocationRange[1], rnd);
+				rgb[0] = uniformRand(sampleLocationRange[0], sampleLocationRange[1]);
+				rgb[1] = uniformRand(sampleLocationRange[0], sampleLocationRange[1]);
+				rgb[2] = uniformRand(sampleLocationRange[0], sampleLocationRange[1]);
 
 				Drawable drawable;
 				drawable.pos = Tensor!(float, 3)(pos[0], pos[1], pos[2]);
@@ -2213,7 +2217,7 @@ struct TestApp(ECS) {
 		oldPos[2] = pos[2];
 		oldRot[0] = rot[0];
 		oldRot[1] = rot[1];
-		import std.math.trigonometry;
+		import core.stdc.math : sin, cos;
 		if ((*ecs.createView!(GlfwVulkanWindow)[0])[0].getKey(cast(int)'W')) {
 			pos[2] += 2.0 * dt * cos(rot[1]);
 			pos[0] += -2.0 * dt * sin(rot[1]);
@@ -2823,8 +2827,6 @@ struct TestApp(ECS) {
 			rasterizer.descriptorSet.write(WriteDescriptorSet(6, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, depthGuessImageView, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL));
 			
 			VkSampleLocationEXT sampleLoc;
-			import std.random;
-			import std.math;
 			// aa noch nicht gut genug irgendwie?
 			aaCount++;
 			//sampleLoc.x = aaCount % 17 / 16.0 * sampleLocationRange[1];
@@ -2834,8 +2836,8 @@ struct TestApp(ECS) {
 			} else {
 				sampleLoc.y = (aaCount - 1) % 17 / 16.0 * sampleLocationRange[1];
 			}
-			sampleLoc.x = uniform(sampleLocationRange[0], sampleLocationRange[1], rnd);
-			sampleLoc.y = uniform(sampleLocationRange[0], sampleLocationRange[1], rnd);
+			sampleLoc.x = uniformRand(sampleLocationRange[0], sampleLocationRange[1]);
+			sampleLoc.y = uniformRand(sampleLocationRange[0], sampleLocationRange[1]);
 
 			//sampleLoc.x = (rtTime % 3 - 1) * 0.5;
 			//sampleLoc.y = (rtTime / 3 % 3 - 1) * 0.5;
@@ -3313,7 +3315,6 @@ struct TestApp(ECS) {
 	size_t objModel;
 	uint lastImageIndex;
 
-	Random rnd;
 	float[2] sampleLocationRange;
 	Sampler sampler;
 	uint aaCount;

@@ -18,6 +18,7 @@ dscanner.ini
 # Executables
 *.exe
 projectd
+app
 
 # DUB
 .dub

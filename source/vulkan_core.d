@@ -11597,7 +11597,7 @@ alias VkAabbPositionsNV = VkAabbPositionsKHR;
 
 struct VkAccelerationStructureInstanceKHR
 {
-    import std.bitmanip : bitfields;
+    import functions : bitfields;
 
     VkTransformMatrixKHR transform;
 
@@ -13489,7 +13489,7 @@ struct VkAccelerationStructureMotionInfoNV
 
 struct VkAccelerationStructureMatrixMotionInstanceNV
 {
-    import std.bitmanip : bitfields;
+    import functions : bitfields;
 
     VkTransformMatrixKHR transformT0;
     VkTransformMatrixKHR transformT1;
@@ -13525,7 +13525,7 @@ struct VkSRTDataNV
 
 struct VkAccelerationStructureSRTMotionInstanceNV
 {
-    import std.bitmanip : bitfields;
+    import functions : bitfields;
 
     VkSRTDataNV transformT0;
     VkSRTDataNV transformT1;

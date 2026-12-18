@@ -205,7 +205,7 @@ unittest {
 
 /// Compile-time parser for einsum-style expressions, see `einsum`.
 string einsumCode(string expr) {
-	import std.conv : to;
+	import functions : to;
 
 	struct Factor {
 		string name;

@@ -1,5 +1,10 @@
 /*
-ldc2 -defaultlib= -debuglib= -v -i=. -i=std -preview=in -J../views -i rttest.d object.d \ 
+ldc2 -defaultlib= -debuglib= -v -i=. -i=std -preview=in -J../views -i rttest.d object.d \
+  -of=../app \
+  -L../extern/glfw/build/src/libglfw3.a -L/usr/lib/libvulkan.so \
+  -L../extern/build/stb.a -L-lGL -L-lX11
+
+  ldc2 -defaultlib= -debuglib= -preview=in -J../views -i rttest.d object.d \
   -of=../app \
   -L../extern/glfw/build/src/libglfw3.a -L/usr/lib/libvulkan.so \
   -L../extern/build/stb.a -L-lGL -L-lX11
