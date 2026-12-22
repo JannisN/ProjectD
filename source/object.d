@@ -136,35 +136,21 @@ class TypeInfo_Array : TypeInfo {
 	override const(TypeInfo) next() const { return value; }
 }
 
-
-size_t _d_arraysetlengthT(Tarr : T[], T)(return scope ref Tarr arr, size_t newlength) {
-	static if (is(T == void)) {
-		enum elemSize = 1;
-	} else {
-		enum elemSize = T.sizeof;
-	}
+// arr.length = n: only allowed in CTFE (in CTFE the interpreter handles .length itself, this is just the fallback).
+// Calling this at runtime is a link error: the symbol has no definition.
+size_t _d_arraysetlengthT(Tarr : T[], T)(return scope ref Tarr arr, size_t newlength) @trusted {
+	if (!__ctfe) ERROR_array_concat_append_dup_only_allowed_in_ctfe();
 	immutable oldlength = arr.length;
-	// shrinking (or same size): just narrow the slice, memory stays valid
+	// shrinking (or same size): just narrow the slice
 	if (newlength <= oldlength) {
-		arr = arr.ptr[0 .. newlength];
+		arr = arr[0 .. newlength];
 		return newlength;
 	}
-	if (newlength == 0) {
-		arr = null;
-		return 0;
-	}
-	// growing: allocate a new block, keep the old elements, init the new ones
-	auto ptr = cast(ubyte*) malloc(newlength * elemSize);
-	memcpy(ptr, cast(void*) arr.ptr, oldlength * elemSize);
-	static if (is(T == void)) {
-		memset(ptr + oldlength, 0, (newlength - oldlength) * elemSize);
-	} else {
-		static immutable T initValue = T.init;
-		foreach (i; oldlength .. newlength) {
-			memcpy(ptr + i * elemSize, cast(void*) &initValue, elemSize);
-		}
-	}
-	arr = (cast(T*) ptr)[0 .. newlength];
+	// growing: new array, keep the old elements, the new ones are T.init
+	Unqual!T[] res;
+	res.length = newlength;
+	foreach (i; 0 .. oldlength) res[i] = cast(Unqual!T) arr[i];
+	arr = cast(Tarr) res;
 	return newlength;
 }
 
