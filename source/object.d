@@ -12,39 +12,159 @@ ldc2 -defaultlib= -debuglib= -v -i=. -i=std -preview=in -J../views -i rttest.d o
 
 module object;
 
-// muss size_t = uint
+// One runtime for both targets:
+//   version (WebAssembly): own allocator, js bridge (webassembly.d), size_t = uint, no unwinding
+//   otherwise:             libc + libgcc_s unwinder, size_t = ulong
+version (WebAssembly) {
+	import webassembly;
+}
+
 alias string = immutable(char)[];
 alias wstring = immutable(wchar)[];
 alias dstring = immutable(dchar)[];
-alias size_t = ulong;
-alias ptrdiff_t = long;
+version (WebAssembly) {
+	// muss size_t = uint
+	alias size_t = uint;
+	alias ptrdiff_t = int;
+} else {
+	alias size_t = ulong;
+	alias ptrdiff_t = long;
+}
 alias noreturn = typeof(*null);
 
 extern(C) int _Dmain(string[] args);
 
-// libc's startup code (crt1.o) calls main
-extern(C) int main(int argc, char** argv) {
-	return _Dmain(null);
-}
+version (WebAssembly) {
+	extern extern(C) ubyte __heap_base;
 
-// libc (private: modules importing core.stdc.* would otherwise see conflicting symbols)
-private extern(C) {
-	void* malloc(size_t size) pure nothrow @nogc;
-	void free(void* ptr);
-	int printf(const(char)* format, ...);
-	int clock_gettime(int clk, void* ts);
-	void abort();
-}
+	export extern(C) void _start() {
+		// offset wegen null pointer
+		memoryAllocator.baseAddress = __heap_base + size_t.sizeof;
+		// nur damit erstes element besetzt ist, free nicht darauf anwenden!
+		memoryAllocator.allocate(int.sizeof);
+		_Dmain(null);
+		// debug
+		//memoryAllocator.log();
+	}
 
-// millisekunden (CLOCK_MONOTONIC = 1)
-extern(C) size_t getTime() {
-	long[2] ts;
-	clock_gettime(1, ts.ptr);
-	return cast(size_t)(ts[0] * 1000 + ts[1] / 1_000_000);
-}
+	private MemoryAllocator memoryAllocator;
+	void* malloc(size_t size) {
+		return memoryAllocator.allocate(size);
+	}
+	void free(void* ptr) {
+		memoryAllocator.free(ptr);
+	}
 
-double getSeconds() {
-	return getTime / 1000.0;
+	export extern(C) void* bridge_malloc(size_t size) {
+		return malloc(size);
+	}
+
+	struct Allocated {
+		size_t address;
+		size_t length;
+		Allocated* previous;
+		Allocated* next;
+	}
+
+	struct MemoryAllocator {
+		size_t incrementBy = 8 * memoryAllocateUnits;
+		size_t baseAddress;
+		size_t allocated = 0;
+		Allocated* first = null;
+		Allocated* current = null;
+		void* allocate(size_t s) {
+			size_t necessaryBytes = s + Allocated.sizeof;
+			if (getMemorySize() < allocated + necessaryBytes) {
+				Allocated* n = first;
+				while (n != null) {
+					if (n.next != null) {
+						if (n.next.address - n.address - n.length >= necessaryBytes) {
+							*cast(Allocated*)(n.address + n.length) = Allocated(n.address + n.length, necessaryBytes, n, n.next);
+							n.next.previous = cast(Allocated*)(n.address + n.length);
+							n.next = cast(Allocated*)(n.address + n.length);
+							return cast(void*)(n.address + n.length);
+						}
+					}
+					n = n.next;
+				}
+				growMemory(necessaryBytes > incrementBy ? necessaryBytes : incrementBy);
+			}
+			*cast(Allocated*)(baseAddress + allocated) = Allocated(baseAddress + allocated, necessaryBytes, current, null);
+			Allocated* last = current;
+			current = cast(Allocated*)(baseAddress + allocated);
+			if (last != null)
+				last.next = current;
+
+			if (first == null) {
+				first = current;
+			}
+			allocated += necessaryBytes;
+			return cast(void*)(baseAddress + allocated - s);
+		}
+		void log() {
+			Allocated* f = first;
+			while (f != null) {
+				logInt(f.address);
+				logInt(f.length);
+				f = f.next;
+			}
+		}
+		void free(void* ptr) {
+			Allocated* toFree = cast(Allocated*) (cast(size_t)ptr - Allocated.sizeof);
+			toFree.previous.next = toFree.next;
+			if (toFree.next != null) {
+				toFree.next.previous = toFree.previous;
+			} else {
+				allocated -= toFree.length;
+				current = toFree.previous;
+			}
+		}
+	}
+
+	extern(C) void* memset(void* s, int c, size_t n) pure nothrow {
+		auto d = cast(ubyte*) s;
+		while(n) {
+			*d = cast(ubyte) c;
+			d++;
+			n--;
+		}
+		return s;
+	}
+
+	extern(C) void* memcpy(scope return void* s1, scope const(void*) s2, size_t n) {
+		// kann man glaube ich verbessern indem man longs statt bytes am anfang kopiert
+		foreach (i; 0 .. n) {
+			(cast(ubyte*) s1)[i] = (cast(ubyte*) s2)[i];
+		}
+		return s1;
+	}
+} else {
+	// libc's startup code (crt1.o) calls main
+	extern(C) int main(int argc, char** argv) {
+		return _Dmain(null);
+	}
+
+	// libc (private: modules importing core.stdc.* would otherwise see conflicting symbols)
+	private extern(C) {
+		void* malloc(size_t size) pure nothrow @nogc;
+		void free(void* ptr);
+		int printf(const(char)* format, ...);
+		int clock_gettime(int clk, void* ts);
+		void abort();
+		void* memset(void* s, int c, size_t n) pure nothrow @nogc;
+		void* memcpy(return void* s1, scope const(void*) s2, size_t n) pure nothrow @nogc;
+	}
+
+	// millisekunden (CLOCK_MONOTONIC = 1)
+	extern(C) size_t getTime() {
+		long[2] ts;
+		clock_gettime(1, ts.ptr);
+		return cast(size_t)(ts[0] * 1000 + ts[1] / 1_000_000);
+	}
+
+	double getSeconds() {
+		return getTime / 1000.0;
+	}
 }
 
 // adamdruppe
@@ -61,19 +181,25 @@ extern(C) void _d_array_slice_copy(void* dst, size_t dstlen, void* src, size_t s
 }
 
 extern(C) void _d_arraybounds(string file, size_t line) {
-	printf("Range error: %.*s:%d\n", cast(int) file.length, file.ptr, cast(int) line);
+	version (WebAssembly) {
+		eval(q{ console.error("Range error: " + $0 + ":" + $1); }, file, line);
+	} else {
+		printf("Range error: %.*s:%d\n", cast(int) file.length, file.ptr, cast(int) line);
+	}
 	abort();
 }
-
-private extern(C) void* memset(void* s, int c, size_t n) pure nothrow @nogc;
 
 extern(C) void _d_arraybounds_index(string file, uint line, size_t index, size_t length)
 {
-	printf("Array index %lu out of bounds [0..%lu] %.*s:%d\n", cast(ulong) index, cast(ulong) length, cast(int) file.length, file.ptr, cast(int) line);
+	version (WebAssembly) {
+		eval(
+			q{ console.error("Array index " + $0  + " out of bounds '[0.."+$1+"]' " + $2 + ":" + $3)},
+			index, length, file, line);
+	} else {
+		printf("Array index %lu out of bounds [0..%lu] %.*s:%d\n", cast(ulong) index, cast(ulong) length, cast(int) file.length, file.ptr, cast(int) line);
+	}
 	abort();
 }
-
-private extern(C) void* memcpy(return void* s1, scope const(void*) s2, size_t n) pure nothrow @nogc;
 
 extern(C) Object _d_allocclass(TypeInfo_Class ti) {
 	ubyte[] ptr = (cast(ubyte*)malloc(ti.m_init.length))[0 .. ti.m_init.length];
@@ -272,18 +398,32 @@ TTo[] __ArrayCast(TFrom, TTo)(return scope TFrom[] from) nothrow
 
 extern(C) void _d_assert(string file, uint line)  @trusted
 {
-	printf("Assert failure: %.*s:%d\n", cast(int) file.length, file.ptr, cast(int) line);
+	version (WebAssembly) {
+		eval(q{ console.error("Assert failure: " + $0 + ":" + $1); }, file, line);
+	} else {
+		printf("Assert failure: %.*s:%d\n", cast(int) file.length, file.ptr, cast(int) line);
+	}
 	abort();
 }
 
 extern(C) void _d_assert_msg(string msg, string file, uint line) @trusted
 {
-	printf("Assert failure: %.*s:%d (%.*s)\n", cast(int) file.length, file.ptr, cast(int) line, cast(int) msg.length, msg.ptr);
+	version (WebAssembly) {
+		eval(q{ console.error("Assert failure: " + $0 + ":" + $1 + "(" + $2 + ")"); }, file, line, msg);
+	} else {
+		printf("Assert failure: %.*s:%d (%.*s)\n", cast(int) file.length, file.ptr, cast(int) line, cast(int) msg.length, msg.ptr);
+	}
 	abort();
 }
 
 extern(C) void _d_arraybounds_slice(string file, uint line, size_t lower, size_t upper, size_t length) {
-	printf("Array slice [%lu..%lu] out of bounds (length %lu) %.*s:%d\n", cast(ulong) lower, cast(ulong) upper, cast(ulong) length, cast(int) file.length, file.ptr, cast(int) line);
+	version (WebAssembly) {
+		eval(
+			q{ console.error("Array slice [" + $0 + ".." + $1 + "] out of bounds (length " + $2 + ") " + $3 + ":" + $4); },
+			lower, upper, length, file, line);
+	} else {
+		printf("Array slice [%lu..%lu] out of bounds (length %lu) %.*s:%d\n", cast(ulong) lower, cast(ulong) upper, cast(ulong) length, cast(int) file.length, file.ptr, cast(int) line);
+	}
 	abort();
 }
 
@@ -342,233 +482,249 @@ class Error : Throwable {
 	}
 }
 
-// --- unwinder (libgcc_s) ---------------------------------------------------
-
-private align(16) struct _Unwind_Exception {
-	ulong exception_class;
-	void* exception_cleanup;
-	ulong private_1;
-	ulong private_2;
-}
-
-// heap block handed to the unwinder: header first, so a header pointer is a block pointer
-private struct DExceptionBlock {
-	_Unwind_Exception header;
-	Throwable object;
-}
-
-private enum ulong dExceptionClass = 0x4C44435F44000000; // "LDC_D\0\0\0"
-
-private enum { // _Unwind_Reason_Code
-	_URC_NO_REASON = 0,
-	_URC_FATAL_PHASE1_ERROR = 3,
-	_URC_FATAL_PHASE2_ERROR = 2,
-	_URC_HANDLER_FOUND = 6,
-	_URC_INSTALL_CONTEXT = 7,
-	_URC_CONTINUE_UNWIND = 8,
-}
-private enum { // _Unwind_Action
-	_UA_SEARCH_PHASE = 1,
-	_UA_CLEANUP_PHASE = 2,
-	_UA_HANDLER_FRAME = 4,
-	_UA_FORCE_UNWIND = 8,
-}
-
-extern(C) {
-	int _Unwind_RaiseException(_Unwind_Exception*);
-	void _Unwind_Resume(void*);
-	const(ubyte)* _Unwind_GetLanguageSpecificData(void* ctx);
-	size_t _Unwind_GetRegionStart(void* ctx);
-	size_t _Unwind_GetIPInfo(void* ctx, int* ipBefore);
-	void _Unwind_SetGR(void* ctx, int reg, size_t value);
-	void _Unwind_SetIP(void* ctx, size_t value);
-}
-
-extern(C) void _d_throw_exception(Throwable t) {
-	if (t is null) {
-		printf("throw null\n");
+version (WebAssembly) {
+	// webassembly has no stack unwinding: a thrown exception is reported and aborts
+	extern(C) void _d_throw_exception(Throwable t) {
+		if (t is null) {
+			eval(q{ console.error("throw null"); });
+		} else {
+			eval(q{ console.error("Unhandled exception: " + $0 + " (" + $1 + ":" + $2 + ")"); }, t.msg, t.file, t.line);
+		}
 		abort();
 	}
-	auto block = cast(DExceptionBlock*) malloc(DExceptionBlock.sizeof);
-	memset(block, 0, DExceptionBlock.sizeof);
-	block.header.exception_class = dExceptionClass;
-	block.object = t;
-	_Unwind_RaiseException(&block.header);
-	// no handler found (or unwinding failed)
-	printf("Unhandled exception: %.*s (%.*s:%d)\n",
-		cast(int) t.msg.length, t.msg.ptr, cast(int) t.file.length, t.file.ptr, cast(int) t.line);
-	abort();
-}
+} else {
+	// --- unwinder (libgcc_s) ---------------------------------------------------
 
-// called at the start of every catch block
-extern(C) Throwable _d_eh_enter_catch(void* unwindHeader) {
-	auto block = cast(DExceptionBlock*) unwindHeader;
-	auto t = block.object;
-	free(block);
-	return t;
-}
-
-private const(ubyte)* readULEB(const(ubyte)* p, out size_t result) {
-	result = 0;
-	uint shift = 0;
-	ubyte b;
-	do {
-		b = *p++;
-		result |= cast(size_t)(b & 0x7f) << shift;
-		shift += 7;
-	} while (b & 0x80);
-	return p;
-}
-
-private const(ubyte)* readSLEB(const(ubyte)* p, out long result) {
-	long r = 0;
-	uint shift = 0;
-	ubyte b;
-	do {
-		b = *p++;
-		r |= cast(long)(b & 0x7f) << shift;
-		shift += 7;
-	} while (b & 0x80);
-	if (shift < 64 && (b & 0x40)) r |= -(1L << shift);
-	result = r;
-	return p;
-}
-
-private T readRaw(T)(const(ubyte)* p) {
-	T v;
-	memcpy(&v, p, T.sizeof);
-	return v;
-}
-
-private size_t encodedSize(ubyte enc) {
-	switch (enc & 0x0f) {
-		case 0x02, 0x0a: return 2;
-		case 0x03, 0x0b: return 4;
-		default: return 8;
+	private align(16) struct _Unwind_Exception {
+		ulong exception_class;
+		void* exception_cleanup;
+		ulong private_1;
+		ulong private_2;
 	}
-}
 
-// DW_EH_PE_* encoded value
-private const(ubyte)* readEncoded(ubyte enc, const(ubyte)* p, out size_t result) {
-	if (enc == 0xff) { result = 0; return p; }
-	auto start = p;
-	size_t v;
-	switch (enc & 0x0f) {
-		case 0x00: v = readRaw!size_t(p); p += 8; break;
-		case 0x01: p = readULEB(p, v); break;
-		case 0x02: v = readRaw!ushort(p); p += 2; break;
-		case 0x03: v = readRaw!uint(p); p += 4; break;
-		case 0x04: v = readRaw!ulong(p); p += 8; break;
-		case 0x09: { long s; p = readSLEB(p, s); v = cast(size_t) s; break; }
-		case 0x0a: v = cast(size_t) cast(long) readRaw!short(p); p += 2; break;
-		case 0x0b: v = cast(size_t) cast(long) readRaw!int(p); p += 4; break;
-		case 0x0c: v = readRaw!ulong(p); p += 8; break;
-		default: printf("bad DW_EH_PE encoding %x\n", enc); abort();
+	// heap block handed to the unwinder: header first, so a header pointer is a block pointer
+	private struct DExceptionBlock {
+		_Unwind_Exception header;
+		Throwable object;
 	}
-	if (v != 0) {
-		if ((enc & 0x70) == 0x10) v += cast(size_t) start; // pcrel
-		if (enc & 0x80) v = readRaw!size_t(cast(const(ubyte)*) v); // indirect
-	}
-	result = v;
-	return p;
-}
 
-private bool isDerivedFrom(TypeInfo_Class thrown, TypeInfo_Class target) {
-	for (auto c = thrown; c !is null; c = c.base) {
-		if (c is target) return true;
-	}
-	return false;
-}
+	private enum ulong dExceptionClass = 0x4C44435F44000000; // "LDC_D\0\0\0"
 
-// 0: cleanup only / nothing, >0: type table index of the matching catch clause
-private long findAction(const(ubyte)* actionTable, const(ubyte)* typeTableEnd, ubyte typeEnc, long firstAction, Throwable thrown) {
-	auto thrownInfo = **cast(TypeInfo_Class**) cast(void*) thrown; // vtbl[0] is the ClassInfo
-	long result = 0;
-	auto p = actionTable + (firstAction - 1);
-	while (true) {
-		long filter;
-		auto afterFilter = readSLEB(p, filter);
-		if (filter > 0) {
-			size_t entry;
-			readEncoded(typeEnc, typeTableEnd - filter * encodedSize(typeEnc), entry);
-			// null entry == catch all
-			if (entry == 0 || isDerivedFrom(thrownInfo, cast(TypeInfo_Class) cast(void*) entry))
-				return filter;
+	private enum { // _Unwind_Reason_Code
+		_URC_NO_REASON = 0,
+		_URC_FATAL_PHASE1_ERROR = 3,
+		_URC_FATAL_PHASE2_ERROR = 2,
+		_URC_HANDLER_FOUND = 6,
+		_URC_INSTALL_CONTEXT = 7,
+		_URC_CONTINUE_UNWIND = 8,
+	}
+	private enum { // _Unwind_Action
+		_UA_SEARCH_PHASE = 1,
+		_UA_CLEANUP_PHASE = 2,
+		_UA_HANDLER_FRAME = 4,
+		_UA_FORCE_UNWIND = 8,
+	}
+
+	extern(C) {
+		int _Unwind_RaiseException(_Unwind_Exception*);
+		void _Unwind_Resume(void*);
+		const(ubyte)* _Unwind_GetLanguageSpecificData(void* ctx);
+		size_t _Unwind_GetRegionStart(void* ctx);
+		size_t _Unwind_GetIPInfo(void* ctx, int* ipBefore);
+		void _Unwind_SetGR(void* ctx, int reg, size_t value);
+		void _Unwind_SetIP(void* ctx, size_t value);
+	}
+
+	extern(C) void _d_throw_exception(Throwable t) {
+		if (t is null) {
+			printf("throw null\n");
+			abort();
 		}
-		long disp;
-		auto q = readSLEB(afterFilter, disp);
-		if (disp == 0) break;
-		p = afterFilter + disp;
+		auto block = cast(DExceptionBlock*) malloc(DExceptionBlock.sizeof);
+		memset(block, 0, DExceptionBlock.sizeof);
+		block.header.exception_class = dExceptionClass;
+		block.object = t;
+		_Unwind_RaiseException(&block.header);
+		// no handler found (or unwinding failed)
+		printf("Unhandled exception: %.*s (%.*s:%d)\n",
+			cast(int) t.msg.length, t.msg.ptr, cast(int) t.file.length, t.file.ptr, cast(int) t.line);
+		abort();
 	}
-	return result;
-}
 
-extern(C) int _d_eh_personality(int ver, int actions, ulong exceptionClass, _Unwind_Exception* ue, void* ctx) {
-	if (ver != 1) return _URC_FATAL_PHASE1_ERROR;
-	if (actions & _UA_FORCE_UNWIND) return _URC_CONTINUE_UNWIND;
-
-	auto lsda = _Unwind_GetLanguageSpecificData(ctx);
-	if (lsda is null) return _URC_CONTINUE_UNWIND;
-
-	int ipBefore;
-	size_t ip = _Unwind_GetIPInfo(ctx, &ipBefore);
-	if (!ipBefore) ip--;
-	size_t regionStart = _Unwind_GetRegionStart(ctx);
-
-	// LSDA header
-	auto p = lsda;
-	ubyte lpStartEnc = *p++;
-	size_t lpStart = regionStart;
-	if (lpStartEnc != 0xff) p = readEncoded(lpStartEnc, p, lpStart);
-	ubyte typeEnc = *p++;
-	const(ubyte)* typeTableEnd = null;
-	if (typeEnc != 0xff) {
-		size_t off;
-		p = readULEB(p, off);
-		typeTableEnd = p + off;
+	// called at the start of every catch block
+	extern(C) Throwable _d_eh_enter_catch(void* unwindHeader) {
+		auto block = cast(DExceptionBlock*) unwindHeader;
+		auto t = block.object;
+		free(block);
+		return t;
 	}
-	ubyte csEnc = *p++;
-	size_t csLen;
-	p = readULEB(p, csLen);
-	auto csEnd = p + csLen;
-	auto actionTable = csEnd;
 
-	Throwable thrown = (exceptionClass == dExceptionClass) ? (cast(DExceptionBlock*) ue).object : null;
+	private const(ubyte)* readULEB(const(ubyte)* p, out size_t result) {
+		result = 0;
+		uint shift = 0;
+		ubyte b;
+		do {
+			b = *p++;
+			result |= cast(size_t)(b & 0x7f) << shift;
+			shift += 7;
+		} while (b & 0x80);
+		return p;
+	}
 
-	while (p < csEnd) {
-		size_t cStart, cLen, cLP, cAction;
-		p = readEncoded(csEnc, p, cStart);
-		p = readEncoded(csEnc, p, cLen);
-		p = readEncoded(csEnc, p, cLP);
-		p = readULEB(p, cAction);
-		// pcrel makes no sense for call-site offsets; they are relative to lpStart
-		// (readEncoded only adds the base for pcrel, LLVM uses uleb128 here)
-		if (ip < lpStart + cStart) break; // table is sorted
-		if (ip >= lpStart + cStart + cLen) continue;
+	private const(ubyte)* readSLEB(const(ubyte)* p, out long result) {
+		long r = 0;
+		uint shift = 0;
+		ubyte b;
+		do {
+			b = *p++;
+			r |= cast(long)(b & 0x7f) << shift;
+			shift += 7;
+		} while (b & 0x80);
+		if (shift < 64 && (b & 0x40)) r |= -(1L << shift);
+		result = r;
+		return p;
+	}
 
-		if (cLP == 0) return _URC_CONTINUE_UNWIND; // call in range without landing pad
-		long selector = 0;
-		if (cAction != 0 && thrown !is null)
-			selector = findAction(actionTable, typeTableEnd, typeEnc, cast(long) cAction, thrown);
+	private T readRaw(T)(const(ubyte)* p) {
+		T v;
+		memcpy(&v, p, T.sizeof);
+		return v;
+	}
 
-		if (actions & _UA_SEARCH_PHASE) {
-			if (selector > 0) return _URC_HANDLER_FOUND;
-			return _URC_CONTINUE_UNWIND; // cleanup only: nothing to do while searching
+	private size_t encodedSize(ubyte enc) {
+		switch (enc & 0x0f) {
+			case 0x02, 0x0a: return 2;
+			case 0x03, 0x0b: return 4;
+			default: return 8;
 		}
-		if (actions & _UA_CLEANUP_PHASE) {
-			if ((actions & _UA_HANDLER_FRAME) && selector <= 0) return _URC_CONTINUE_UNWIND;
-			_Unwind_SetGR(ctx, 0, cast(size_t) ue);
-			_Unwind_SetGR(ctx, 1, cast(size_t) selector);
-			_Unwind_SetIP(ctx, lpStart + cLP);
-			return _URC_INSTALL_CONTEXT;
+	}
+
+	// DW_EH_PE_* encoded value
+	private const(ubyte)* readEncoded(ubyte enc, const(ubyte)* p, out size_t result) {
+		if (enc == 0xff) { result = 0; return p; }
+		auto start = p;
+		size_t v;
+		switch (enc & 0x0f) {
+			case 0x00: v = readRaw!size_t(p); p += 8; break;
+			case 0x01: p = readULEB(p, v); break;
+			case 0x02: v = readRaw!ushort(p); p += 2; break;
+			case 0x03: v = readRaw!uint(p); p += 4; break;
+			case 0x04: v = readRaw!ulong(p); p += 8; break;
+			case 0x09: { long s; p = readSLEB(p, s); v = cast(size_t) s; break; }
+			case 0x0a: v = cast(size_t) cast(long) readRaw!short(p); p += 2; break;
+			case 0x0b: v = cast(size_t) cast(long) readRaw!int(p); p += 4; break;
+			case 0x0c: v = readRaw!ulong(p); p += 8; break;
+			default: printf("bad DW_EH_PE encoding %x\n", enc); abort();
+		}
+		if (v != 0) {
+			if ((enc & 0x70) == 0x10) v += cast(size_t) start; // pcrel
+			if (enc & 0x80) v = readRaw!size_t(cast(const(ubyte)*) v); // indirect
+		}
+		result = v;
+		return p;
+	}
+
+	private bool isDerivedFrom(TypeInfo_Class thrown, TypeInfo_Class target) {
+		for (auto c = thrown; c !is null; c = c.base) {
+			if (c is target) return true;
+		}
+		return false;
+	}
+
+	// 0: cleanup only / nothing, >0: type table index of the matching catch clause
+	private long findAction(const(ubyte)* actionTable, const(ubyte)* typeTableEnd, ubyte typeEnc, long firstAction, Throwable thrown) {
+		auto thrownInfo = **cast(TypeInfo_Class**) cast(void*) thrown; // vtbl[0] is the ClassInfo
+		long result = 0;
+		auto p = actionTable + (firstAction - 1);
+		while (true) {
+			long filter;
+			auto afterFilter = readSLEB(p, filter);
+			if (filter > 0) {
+				size_t entry;
+				readEncoded(typeEnc, typeTableEnd - filter * encodedSize(typeEnc), entry);
+				// null entry == catch all
+				if (entry == 0 || isDerivedFrom(thrownInfo, cast(TypeInfo_Class) cast(void*) entry))
+					return filter;
+			}
+			long disp;
+			auto q = readSLEB(afterFilter, disp);
+			if (disp == 0) break;
+			p = afterFilter + disp;
+		}
+		return result;
+	}
+
+	extern(C) int _d_eh_personality(int ver, int actions, ulong exceptionClass, _Unwind_Exception* ue, void* ctx) {
+		if (ver != 1) return _URC_FATAL_PHASE1_ERROR;
+		if (actions & _UA_FORCE_UNWIND) return _URC_CONTINUE_UNWIND;
+
+		auto lsda = _Unwind_GetLanguageSpecificData(ctx);
+		if (lsda is null) return _URC_CONTINUE_UNWIND;
+
+		int ipBefore;
+		size_t ip = _Unwind_GetIPInfo(ctx, &ipBefore);
+		if (!ipBefore) ip--;
+		size_t regionStart = _Unwind_GetRegionStart(ctx);
+
+		// LSDA header
+		auto p = lsda;
+		ubyte lpStartEnc = *p++;
+		size_t lpStart = regionStart;
+		if (lpStartEnc != 0xff) p = readEncoded(lpStartEnc, p, lpStart);
+		ubyte typeEnc = *p++;
+		const(ubyte)* typeTableEnd = null;
+		if (typeEnc != 0xff) {
+			size_t off;
+			p = readULEB(p, off);
+			typeTableEnd = p + off;
+		}
+		ubyte csEnc = *p++;
+		size_t csLen;
+		p = readULEB(p, csLen);
+		auto csEnd = p + csLen;
+		auto actionTable = csEnd;
+
+		Throwable thrown = (exceptionClass == dExceptionClass) ? (cast(DExceptionBlock*) ue).object : null;
+
+		while (p < csEnd) {
+			size_t cStart, cLen, cLP, cAction;
+			p = readEncoded(csEnc, p, cStart);
+			p = readEncoded(csEnc, p, cLen);
+			p = readEncoded(csEnc, p, cLP);
+			p = readULEB(p, cAction);
+			// pcrel makes no sense for call-site offsets; they are relative to lpStart
+			// (readEncoded only adds the base for pcrel, LLVM uses uleb128 here)
+			if (ip < lpStart + cStart) break; // table is sorted
+			if (ip >= lpStart + cStart + cLen) continue;
+
+			if (cLP == 0) return _URC_CONTINUE_UNWIND; // call in range without landing pad
+			long selector = 0;
+			if (cAction != 0 && thrown !is null)
+				selector = findAction(actionTable, typeTableEnd, typeEnc, cast(long) cAction, thrown);
+
+			if (actions & _UA_SEARCH_PHASE) {
+				if (selector > 0) return _URC_HANDLER_FOUND;
+				return _URC_CONTINUE_UNWIND; // cleanup only: nothing to do while searching
+			}
+			if (actions & _UA_CLEANUP_PHASE) {
+				if ((actions & _UA_HANDLER_FRAME) && selector <= 0) return _URC_CONTINUE_UNWIND;
+				_Unwind_SetGR(ctx, 0, cast(size_t) ue);
+				_Unwind_SetGR(ctx, 1, cast(size_t) selector);
+				_Unwind_SetIP(ctx, lpStart + cLP);
+				return _URC_INSTALL_CONTEXT;
+			}
+			return _URC_CONTINUE_UNWIND;
 		}
 		return _URC_CONTINUE_UNWIND;
 	}
-	return _URC_CONTINUE_UNWIND;
 }
 
 private void outOfMemory() {
-	printf("out of memory\n");
+	version (WebAssembly) {
+		eval(q{ console.error("out of memory"); });
+	} else {
+		printf("out of memory\n");
+	}
 	abort();
 }
 
@@ -601,7 +757,11 @@ Tret _d_arraycatnTX(Tret : Tret_El[], Tret_El, Tarr...)(auto ref Tarr froms) @tr
 }
 
 bool _xopCmp(in void*, in void*) {
-	printf("TypeInfo.compare is not implemented\n");
+	version (WebAssembly) {
+		eval(q{ console.error("TypeInfo.compare is not implemented"); });
+	} else {
+		printf("TypeInfo.compare is not implemented\n");
+	}
 	abort();
 	return false;
 }
@@ -611,8 +771,7 @@ bool _xopCmp(in void*, in void*) {
 private T[] dupImpl(T, S)(const(S)[] a) @trusted {
 	if (!__ctfe) ERROR_array_concat_append_dup_only_allowed_in_ctfe();
 	if (a.length == 0) return null;
-	Unqual!T[] res;
-	res.length = a.length;
+	auto res = new Unqual!T[a.length];
 	foreach (i, ref e; a) res[i] = cast(Unqual!T) e;
 	return cast(T[]) res;
 }

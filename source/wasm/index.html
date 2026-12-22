@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<script src="main.wasm.js"></script>
+<script>
+	var memory;
+	var gl;
+	// keyboard state: D registers the keys it cares about as (id, KeyboardEvent.code),
+	// afterwards it only passes integer ids
+	const keyIds = new Map();
+	const keyState = new Uint8Array(256);
+	window.addEventListener("keydown", e => {
+		const id = keyIds.get(e.code);
+		if (id === undefined) return;
+		keyState[id] = 1;
+		e.preventDefault(); // no page scrolling for registered keys
+	});
+	window.addEventListener("keyup", e => {
+		const id = keyIds.get(e.code);
+		if (id !== undefined) keyState[id] = 0;
+	});
+	// a key released while the window is unfocused never sends keyup
+	window.addEventListener("blur", () => keyState.fill(0));
+	const glObjects = [null]; // handle 0 = invalid
+	const glHold = o => glObjects.push(o) - 1;
+	const decode = (len, ptr) => new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len));
+	function compileShader(type, code) {
+		const shader = gl.createShader(type);
+		gl.shaderSource(shader, code.trim());
+		gl.compileShader(shader);
+		if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(shader);
+		return shader;
+	}
+	var exports;
+	var bridgeObjects = [{}];
+	var bridge_malloc;
+	var dModules = {};
+	//const request = new XMLHttpRequest();
+	//request.open('GET', 'main.wasm');
+	//request.responseType = 'arraybuffer';
+	//request.onload = () => {
+		console.log('response received');
+		// const bytes = request.response;
+		const bytes = Uint8Array.from(atob(wasmBase64), c => c.charCodeAt(0));
+		const importObject = {
+			env: {
+				getMemorySize: function() { return memory.buffer.byteLength; },
+				growMemory: function(by) {
+					const bytesPerPage = 64 * 1024;
+					memory.grow((by + bytesPerPage) / bytesPerPage);
+					return memory.buffer.byteLength;
+				},
+				logString: function(msgLength, msgPointer) {
+					var td = new TextDecoder();
+					var m = td.decode(new Uint8Array(memory.buffer, msgPointer, msgLength));
+					console.log(m);
+				},
+				logInt: function(msg) {
+					console.log(msg);
+				},
+				logDouble: function(msg) {
+					console.log(msg);
+				},
+				getTime: function() {
+					return new Date().getTime();
+				},
+				// adamdruppe	
+				acquire: function(returnType, modlen, modptr, javascriptCodeStringLength, javascriptCodeStringPointer, argsLength, argsPtr) {
+					var td = new TextDecoder();
+					var md = td.decode(new Uint8Array(memory.buffer, modptr, modlen));
+					var s = td.decode(new Uint8Array(memory.buffer, javascriptCodeStringPointer, javascriptCodeStringLength));
+
+					var jsArgs = [];
+					var argIdx = 0;
+
+					var jsArgsNames = "";
+
+					var a = new Uint32Array(memory.buffer, argsPtr, argsLength * 3);
+					var aidx = 0;
+
+					for(var argIdx = 0; argIdx < argsLength; argIdx++) {
+						var type = a[aidx];
+						aidx++;
+						var ptr = a[aidx];
+						aidx++;
+						var length = a[aidx];
+						aidx++;
+
+						if(jsArgsNames.length)
+							jsArgsNames += ", ";
+						jsArgsNames += "$" + argIdx;
+
+						var value;
+
+						switch(type) {
+							case 0:
+								// an integer was casted to the pointer
+								value = ptr;
+							break;
+							case 1:
+								// pointer+length is a string
+								value = td.decode(new Uint8Array(memory.buffer, ptr, length));
+							break;
+							case 2:
+								// a handle
+								value = bridgeObjects[ptr].object;
+							break;
+							case 3:
+								// float passed by ref cuz idk how else to reinterpret cast in js
+								value = (new Float32Array(memory.buffer, ptr, 1))[0];
+							break;
+						}
+
+						jsArgs.push(value);
+					}
+
+					var func = new Function(jsArgsNames, s);
+					var ret = func.apply(dModules[md] ? dModules[md] : (dModules[md] = {}), jsArgs);
+
+					switch(returnType) {
+						case 0: // void
+							return 0;
+						case 1:
+							// int
+							return ret;
+						case 2:
+							// float
+							var view = new Float32Array(memory.buffer, 0, 1);
+							view[0] = ret;
+							return 0;
+						case 3:
+							// boxed object
+							var handle = bridgeObjects.length;
+							bridgeObjects.push({ refcount: 1, object: ret });
+							return handle;
+						case 4:
+							// ubyte[] into given buffer
+						case 5:
+							// malloc'd ubyte[]
+						case 6:
+							// string into given buffer
+						case 7:
+							// malloc'd string. it puts the length as an int before the string, then returns the pointer.
+							var te = new TextEncoder();
+							var s = te.encode(ret);
+							var ptr = bridge_malloc(s.byteLength + 4);
+							var view = new Uint32Array(memory.buffer, ptr, 1);
+							view[0] = s.byteLength;
+							var view2 = new Uint8Array(memory.buffer, ptr + 4, s.length);
+							view2.set(s);
+							return ptr;
+						case 8:
+							// return the function itself, so box it up but do not actually call it
+					}
+					return -1;
+				},
+				retain: function(handle) {
+					bridgeObjects[handle].refcount++;
+				},
+				release: function(handle) {
+					bridgeObjects[handle].refcount--;
+					if(bridgeObjects[handle].refcount <= 0) {
+						//console.log("freeing " + handle);
+						bridgeObjects[handle] = null;
+						if(handle + 1 == bridgeObjects.length)
+							bridgeObjects.pop();
+					}
+				},
+				abort: function() {
+					var i = document.getElementById("stdout");
+					i.innerHTML += "<div style='color: red;'>Aborted</div>";
+					throw "aborted";
+				},
+				_Unwind_Resume: function() {},
+				startLoop: function() {
+					const tick = () => {
+						exports.frame();
+						requestAnimationFrame(tick);
+					};
+					requestAnimationFrame(tick);
+				},
+				sin: Math.sin,
+				cos: Math.cos,
+				registerKey: function(id, codeLen, codePtr) {
+					keyIds.set(decode(codeLen, codePtr), id);
+				},
+				keyDown: function(id) {
+					return keyState[id];
+				},
+				glInit: function(width, height) {
+					const canvas = document.createElement("canvas");
+					canvas.width = width;
+					canvas.height = height;
+					document.body.appendChild(canvas);
+					gl = canvas.getContext("webgl2");
+					if (!gl) throw "WebGL2 not supported";
+					gl.enable(gl.DEPTH_TEST);
+				},
+				glCreateProgram: function(vsLen, vsPtr, fsLen, fsPtr) {
+					const program = gl.createProgram();
+					gl.attachShader(program, compileShader(gl.VERTEX_SHADER, decode(vsLen, vsPtr)));
+					gl.attachShader(program, compileShader(gl.FRAGMENT_SHADER, decode(fsLen, fsPtr)));
+					gl.linkProgram(program);
+					if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw gl.getProgramInfoLog(program);
+					return glHold(program);
+				},
+				glUseProgram: function(h) { gl.useProgram(glObjects[h]); },
+				glGetAttribLocation: function(h, nameLen, namePtr) {
+					return gl.getAttribLocation(glObjects[h], decode(nameLen, namePtr));
+				},
+				glGetUniformLocation: function(h, nameLen, namePtr) {
+					return glHold(gl.getUniformLocation(glObjects[h], decode(nameLen, namePtr)));
+				},
+				glUniformMatrix4fv: function(loc, len, ptr) {
+					gl.uniformMatrix4fv(glObjects[loc], false, new Float32Array(memory.buffer, ptr, len));
+				},
+				glCreateBuffer: function() { return glHold(gl.createBuffer()); },
+				glBindBuffer: function(h) { gl.bindBuffer(gl.ARRAY_BUFFER, glObjects[h]); },
+				glBufferData: function(len, ptr) {
+					// view created per call: it is invalid after the wasm memory grows
+					gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(memory.buffer, ptr, len), gl.DYNAMIC_DRAW);
+				},
+				glDeleteBuffer: function(h) { gl.deleteBuffer(glObjects[h]); glObjects[h] = null; },
+				glEnableVertexAttribArray: function(loc) { gl.enableVertexAttribArray(loc); },
+				glVertexAttribPointer: function(loc, size) { gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0); },
+				glClearColor: function(r, g, b, a) { gl.clearColor(r, g, b, a); },
+				glClear: function() { gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); },
+				glDrawTriangles: function(first, count) { gl.drawArrays(gl.TRIANGLES, first, count); }
+			}
+		};
+		WebAssembly.instantiate(bytes, importObject).then(result => {
+			console.log('instantiated');
+			exports = result.instance.exports;
+			memory = exports.memory;
+			bridge_malloc = exports.bridge_malloc;
+			exports._start();
+		});
+	//};
+	//request.send();
+	//console.log('request sent');
+</script>
+</html>

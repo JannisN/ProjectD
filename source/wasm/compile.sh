@@ -1,0 +1,2 @@
+ldc2 -i=. -i=std -L-allow-undefined -L--export=frame -mtriple=wasm32-unknown-unknown-wasm main.d object.d webassembly.d functions.d utils.d gl.d
+echo "const wasmBase64 = '$(base64 -w0 main.wasm)';" > main.wasm.js
