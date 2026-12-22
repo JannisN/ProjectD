@@ -38,11 +38,9 @@ version (WebAssembly) {
 	extern extern(C) ubyte __heap_base;
 
 	export extern(C) void _start() {
-		// offset wegen null pointer
 		// the address of the symbol is the start of the heap (its value would be the first byte there)
-		memoryAllocator.baseAddress = cast(size_t)&__heap_base + size_t.sizeof;
-		// nur damit erstes element besetzt ist, free nicht darauf anwenden!
-		memoryAllocator.allocate(int.sizeof);
+		memoryAllocator.baseAddress = cast(size_t)&__heap_base;
+		memoryAllocator.initialize();
 		_Dmain(null);
 		// debug
 		//memoryAllocator.log();
@@ -60,67 +58,192 @@ version (WebAssembly) {
 		return malloc(size);
 	}
 
-	struct Allocated {
-		size_t address;
-		size_t length;
-		Allocated* previous;
-		Allocated* next;
+	// Memory allocator: the heap is one contiguous region (from the end of the static data to the end of the
+	// wasm memory) that is cut into blocks. Every block has a 16 byte header, so the returned pointers are
+	// 16 byte aligned. Free blocks are merged with their free neighbours and kept in lists by size class,
+	// the memory is only grown if no free block is big enough.
+	struct Block {
+		size_t size; // size of the whole block including the header, bit 0 is set if the block is in use
+		size_t prevSize; // size of the block before this one in memory, 0 for the first block
+		size_t[2] padding; // makes the header 16 bytes
+	}
+	// stored in the (unused) payload of free blocks
+	struct FreeLinks {
+		Block* next;
+		Block* previous;
 	}
 
 	struct MemoryAllocator {
-		size_t incrementBy = 8 * memoryAllocateUnits;
-		size_t baseAddress;
-		size_t allocated = 0;
-		Allocated* first = null;
-		Allocated* current = null;
-		void* allocate(size_t s) {
-			size_t necessaryBytes = s + Allocated.sizeof;
-			// the heap starts at baseAddress, not at 0 (otherwise it runs past the end of the memory)
-			if (getMemorySize() < baseAddress + allocated + necessaryBytes) {
-				Allocated* n = first;
-				while (n != null) {
-					if (n.next != null) {
-						if (n.next.address - n.address - n.length >= necessaryBytes) {
-							*cast(Allocated*)(n.address + n.length) = Allocated(n.address + n.length, necessaryBytes, n, n.next);
-							n.next.previous = cast(Allocated*)(n.address + n.length);
-							n.next = cast(Allocated*)(n.address + n.length);
-							return cast(void*)(n.address + n.length + Allocated.sizeof); // behind the header
-						}
-					}
-					n = n.next;
-				}
-				growMemory(necessaryBytes > incrementBy ? necessaryBytes : incrementBy);
-			}
-			*cast(Allocated*)(baseAddress + allocated) = Allocated(baseAddress + allocated, necessaryBytes, current, null);
-			Allocated* last = current;
-			current = cast(Allocated*)(baseAddress + allocated);
-			if (last != null)
-				last.next = current;
+		enum size_t alignment = 16;
+		enum size_t headerSize = Block.sizeof;
+		enum size_t minBlockSize = 32; // header + FreeLinks, rounded up
+		enum size_t binCount = 32;
 
-			if (first == null) {
-				first = current;
-			}
-			allocated += necessaryBytes;
-			return cast(void*)(baseAddress + allocated - s);
+		size_t incrementBy = 8 * memoryAllocateUnits;
+		size_t baseAddress; // start of the heap, set in _start
+		size_t heapEnd;
+		Block* last; // last block in memory
+		Block*[binCount] bins; // free blocks, bin i has the sizes 2^i .. 2^(i + 1) - 1
+
+		static size_t sizeOf(Block* b) {
+			return b.size & ~cast(size_t) 1;
 		}
-		void log() {
-			Allocated* f = first;
-			while (f != null) {
-				logInt(f.address);
-				logInt(f.length);
-				f = f.next;
+		static bool isUsed(Block* b) {
+			return (b.size & 1) != 0;
+		}
+		static FreeLinks* links(Block* b) {
+			return cast(FreeLinks*) (cast(size_t) b + headerSize);
+		}
+		// null if b is the last block
+		Block* nextBlock(Block* b) {
+			size_t address = cast(size_t) b + sizeOf(b);
+			return address < heapEnd ? cast(Block*) address : null;
+		}
+		static size_t binOf(size_t size) {
+			size_t bin = 0;
+			while (size >> (bin + 1)) {
+				bin++;
 			}
+			return bin;
+		}
+		void insertFree(Block* b) {
+			size_t bin = binOf(sizeOf(b));
+			links(b).previous = null;
+			links(b).next = bins[bin];
+			if (bins[bin] != null) {
+				links(bins[bin]).previous = b;
+			}
+			bins[bin] = b;
+		}
+		void removeFree(Block* b) {
+			FreeLinks* l = links(b);
+			if (l.previous != null) {
+				links(l.previous).next = l.next;
+			} else {
+				bins[binOf(sizeOf(b))] = l.next;
+			}
+			if (l.next != null) {
+				links(l.next).previous = l.previous;
+			}
+		}
+		// has to be called when the size of b changed
+		void updateNext(Block* b) {
+			Block* n = nextBlock(b);
+			if (n != null) {
+				n.prevSize = sizeOf(b);
+			}
+		}
+		// sets up the heap with the memory between the start of the heap and the end of the memory
+		void initialize() {
+			baseAddress = (baseAddress + alignment - 1) & ~(alignment - 1);
+			heapEnd = baseAddress;
+			addMemory();
+		}
+		// makes the memory from heapEnd to the end of the wasm memory a free block
+		void addMemory() {
+			size_t newEnd = getMemorySize() & ~(alignment - 1);
+			if (newEnd < heapEnd + minBlockSize) {
+				return;
+			}
+			size_t added = newEnd - heapEnd;
+			if (last != null && !isUsed(last)) {
+				removeFree(last);
+				last.size += added;
+				heapEnd = newEnd;
+				insertFree(last);
+			} else {
+				Block* b = cast(Block*) heapEnd;
+				b.size = added;
+				b.prevSize = last == null ? 0 : sizeOf(last);
+				last = b;
+				heapEnd = newEnd;
+				insertFree(b);
+			}
+		}
+		Block* findFit(size_t need) {
+			for (size_t bin = binOf(need); bin < binCount; bin++) {
+				for (Block* b = bins[bin]; b != null; b = links(b).next) {
+					if (sizeOf(b) >= need) {
+						return b;
+					}
+				}
+			}
+			return null;
+		}
+		void* allocate(size_t s) {
+			size_t need = (s + headerSize + alignment - 1) & ~(alignment - 1);
+			if (need < s) {
+				return null; // overflow
+			}
+			if (need < minBlockSize) {
+				need = minBlockSize;
+			}
+			Block* b = findFit(need);
+			if (b == null) {
+				growMemory(need > incrementBy ? need : incrementBy);
+				addMemory();
+				b = findFit(need);
+				if (b == null) {
+					abort();
+				}
+			}
+			removeFree(b);
+			size_t size = sizeOf(b);
+			if (size - need >= minBlockSize) {
+				// split, the rest stays free
+				Block* rest = cast(Block*) (cast(size_t) b + need);
+				rest.size = size - need;
+				rest.prevSize = need;
+				if (last == b) {
+					last = rest;
+				}
+				b.size = need;
+				updateNext(rest);
+				insertFree(rest);
+			}
+			b.size |= 1;
+			return cast(void*) (cast(size_t) b + headerSize);
 		}
 		void free(void* ptr) {
 			// free(null) is allowed (Vector.resize frees empty vectors)
 			if (ptr is null) return;
-			Allocated* toFree = cast(Allocated*) (cast(size_t)ptr - Allocated.sizeof);
-			toFree.previous.next = toFree.next;
-			if (toFree.next != null) {
-				toFree.next.previous = toFree.previous;
-			} else {
-				allocated -= toFree.length;
-				current = toFree.previous;
+			Block* b = cast(Block*) (cast(size_t) ptr - headerSize);
+			if (!isUsed(b)) {
+				logString("free of a block that is not allocated (double free?)");
+				abort();
+			}
+			b.size = sizeOf(b);
+			Block* n = nextBlock(b);
+			if (n != null && !isUsed(n)) {
+				removeFree(n);
+				b.size += sizeOf(n);
+				if (last == n) {
+					last = b;
+				}
+			}
+			if (b.prevSize != 0) {
+				Block* p = cast(Block*) (cast(size_t) b - b.prevSize);
+				if (!isUsed(p)) {
+					removeFree(p);
+					p.size += sizeOf(b);
+					if (last == b) {
+						last = p;
+					}
+					b = p;
+				}
+			}
+			updateNext(b);
+			insertFree(b);
+		}
+		// debug: all blocks
+		void log() {
+			size_t address = baseAddress;
+			while (address < heapEnd) {
+				Block* b = cast(Block*) address;
+				logInt(cast(int) address);
+				logInt(cast(int) sizeOf(b));
+				logInt(isUsed(b) ? 1 : 0);
+				address += sizeOf(b);
 			}
 		}
 	}
