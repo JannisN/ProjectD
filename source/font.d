@@ -58,7 +58,7 @@ struct AsciiBitfont {
 		return ret;
 	}
 	this(string xmlFont) {
-		ulong pos = 0;
+		size_t pos = 0;
 		while (pos < xmlFont.length) {
 			if(xmlFont[pos] == '<') {
 				pos++;
@@ -68,7 +68,7 @@ struct AsciiBitfont {
 						pos++;
 					}
 					pos += 8;
-					ulong endPos = pos;
+					size_t endPos = pos;
 					while (xmlFont[endPos] != '"') {
 						endPos++;
 					}
@@ -84,7 +84,7 @@ struct AsciiBitfont {
 					while (xmlFont[pos] != '>') {
 						if (xmlFont[pos .. pos + 6] == "width=") {
 							pos += 7;
-							ulong endPos = pos;
+							size_t endPos = pos;
 							while (xmlFont[endPos] != '"') {
 								endPos++;
 							}
@@ -93,7 +93,7 @@ struct AsciiBitfont {
 						}
 						if (xmlFont[pos .. pos + 7] == "offset=") {
 							pos += 8;
-							ulong endPos = pos;
+							size_t endPos = pos;
 							while (xmlFont[endPos] != ' ') {
 								endPos++;
 							}
@@ -109,7 +109,7 @@ struct AsciiBitfont {
 						}
 						if (xmlFont[pos .. pos + 5] == "rect=") {
 							pos += 6;
-							ulong endPos = pos;
+							size_t endPos = pos;
 							while (xmlFont[endPos] != ' ') {
 								endPos++;
 							}
@@ -139,7 +139,7 @@ struct AsciiBitfont {
 						}
 						if (xmlFont[pos .. pos + 5] == "code=") {
 							pos += 6;
-							ulong endPos = pos;
+							size_t endPos = pos;
 							while (xmlFont[endPos] != '"') {
 								endPos++;
 							}

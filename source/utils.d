@@ -580,47 +580,34 @@ struct Vector(T) if (!is(T == class)) {
 alias String = Vector!char;
 
 struct PartialVector(T, size_t PartialLength) {
+	// all parts have PartialLength elements, except the last one which has the rest (never empty)
 	Vector!(Vector!T) vector;
 	this(size_t initialLength) {
-		size_t count = initialLength / PartialLength + (initialLength % PartialLength) == 0 ? 0 : 1;
-		vector = Vector!(Vector!T)(count);
-		foreach (i; 0 .. count - 1) {
-			vector[i].resize(PartialLength);
-		}
-		if (initialLength % PartialLength != 0) {
-			vector[count - 1].resize(initialLength % PartialLength);
-		}
+		resize(initialLength);
 	}
 	ref T opIndex(size_t i) {
 		return vector[i / PartialLength][i % PartialLength];
 	}
-	void resize(size_t size) {
-		size_t oldLength = vector.length;
-		size_t count = size / PartialLength + (size % PartialLength) == 0 ? 0 : 1;
+	// brings the parts to the sizes that are necessary for size elements
+	private void fitParts(size_t size) {
+		size_t count = size / PartialLength + (size % PartialLength == 0 ? 0 : 1);
 		vector.resize(count);
-		if (oldLength != 0) {
-			vector[oldLength - 1].resize(PartialLength);
-		}
-		foreach (i; oldLength .. count - 1) {
-			vector[i].resize(PartialLength);
-		}
-		if (size % PartialLength != 0) {
-			vector[count - 1].resize(size % PartialLength);
+		foreach (i; 0 .. count) {
+			size_t partLength = (i + 1 < count || size % PartialLength == 0) ? PartialLength : size % PartialLength;
+			if (vector[i].length != partLength) {
+				vector[i].resize(partLength);
+			}
 		}
 	}
+	// keeps the content
+	void resize(size_t size) {
+		fitParts(size);
+	}
+	// content is not kept
 	void renew(size_t size) {
-		size_t oldLength = vector.length;
-		size_t count = size / PartialLength + (size % PartialLength) == 0 ? 0 : 1;
+		size_t count = size / PartialLength + (size % PartialLength == 0 ? 0 : 1);
 		vector.renew(count);
-		if (oldLength != 0) {
-			vector[oldLength - 1].resize(PartialLength);
-		}
-		foreach (i; oldLength .. count - 1) {
-			vector[i].resize(PartialLength);
-		}
-		if (size % PartialLength != 0) {
-			vector[count - 1].resize(size % PartialLength);
-		}
+		fitParts(size);
 	}
 	size_t size() @property {
 		if (vector.length == 0) {

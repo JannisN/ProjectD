@@ -39,7 +39,8 @@ version (WebAssembly) {
 
 	export extern(C) void _start() {
 		// offset wegen null pointer
-		memoryAllocator.baseAddress = __heap_base + size_t.sizeof;
+		// the address of the symbol is the start of the heap (its value would be the first byte there)
+		memoryAllocator.baseAddress = cast(size_t)&__heap_base + size_t.sizeof;
 		// nur damit erstes element besetzt ist, free nicht darauf anwenden!
 		memoryAllocator.allocate(int.sizeof);
 		_Dmain(null);
@@ -74,7 +75,8 @@ version (WebAssembly) {
 		Allocated* current = null;
 		void* allocate(size_t s) {
 			size_t necessaryBytes = s + Allocated.sizeof;
-			if (getMemorySize() < allocated + necessaryBytes) {
+			// the heap starts at baseAddress, not at 0 (otherwise it runs past the end of the memory)
+			if (getMemorySize() < baseAddress + allocated + necessaryBytes) {
 				Allocated* n = first;
 				while (n != null) {
 					if (n.next != null) {
@@ -82,7 +84,7 @@ version (WebAssembly) {
 							*cast(Allocated*)(n.address + n.length) = Allocated(n.address + n.length, necessaryBytes, n, n.next);
 							n.next.previous = cast(Allocated*)(n.address + n.length);
 							n.next = cast(Allocated*)(n.address + n.length);
-							return cast(void*)(n.address + n.length);
+							return cast(void*)(n.address + n.length + Allocated.sizeof); // behind the header
 						}
 					}
 					n = n.next;
@@ -110,6 +112,8 @@ version (WebAssembly) {
 			}
 		}
 		void free(void* ptr) {
+			// free(null) is allowed (Vector.resize frees empty vectors)
+			if (ptr is null) return;
 			Allocated* toFree = cast(Allocated*) (cast(size_t)ptr - Allocated.sizeof);
 			toFree.previous.next = toFree.next;
 			if (toFree.next != null) {
@@ -345,8 +349,11 @@ class TypeInfo_Struct : TypeInfo {
 	}
 	void function(void*) postblit;
 	uint align_;
-	TypeInfo m_arg1;
-	TypeInfo m_arg2;
+	// m_arg1 and m_arg2 do not exist on wasm, ldc checks the number of fields
+	version (WebAssembly) {} else {
+		TypeInfo m_arg1;
+		TypeInfo m_arg2;
+	}
 	immutable(void)* rtinfo;
 	override size_t size() const { return m_init.length; }
 }
