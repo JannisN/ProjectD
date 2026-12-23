@@ -1,0 +1,26 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// Spreads the changes that gradient.comp has found to the neighbours. The differences keep their sign and the larger
+// values are summed separately, so a few pixels in which something happened do not count more than they should
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "common.glsl"
+
+vec4 load(ivec2 p) { return pc.pass.x == 0u ? imageLoad(gradientImage[0], p) : imageLoad(gradientImage[1], p); }
+
+void main() {
+	ivec2 tile = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 size = (frameSize() + 2) / 3;
+	if (tile.x >= size.x || tile.y >= size.y) return;
+	int stepSize = 1 << int(pc.pass.x);
+	vec4 sum = vec4(0.0);
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) {
+			ivec2 q = clamp(tile + ivec2(x, y) * stepSize, ivec2(0), size - 1);
+			sum += load(q) * ((x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0) / 16.0);
+		}
+	}
+	if (pc.pass.x == 0u) imageStore(gradientImage[1], tile, sum); else imageStore(gradientImage[0], tile, sum);
+}

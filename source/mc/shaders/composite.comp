@@ -1,24 +1,24 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 
-// Applies the albedo and tone mapping. See common.glsl.
+// Puts the light and the colors together. The result is linear, taa.comp does the tone mapping. See common.glsl
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 #include "common.glsl"
 
+// pass.x, y: which image the filter has written last, for direct and indirect light. z: 1 = show the reference picture
 void main() {
 	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
 	ivec2 size = frameSize();
 	if (pixel.x >= size.x || pixel.y >= size.y) return;
-
-	vec3 light = loadFiltered(pc.pass.y, pixel).rgb;
-	vec4 albedo = imageLoad(albedoImage, pixel);
-	vec3 color = light * albedo.rgb;
-
-	imageStore(sceneColor, pixel, vec4(tonemap(color), 1.0));
-	vec4 g = loadG(pc.pass.x, pixel);
-	float z = g.w < 0.0 ? 1e6 : g.w * dot(rayDirection(vec2(pixel) + 0.5), frame.forward.xyz);
-	// negative: moves with the camera
-	imageStore(sceneDepth, pixel, vec4(albedo.a < 0.5 ? -z : z));
+	vec3 light;
+	if (pc.pass.z != 0u) {
+		light = imageLoad(referenceImage, pixel).rgb;
+	} else {
+		light = pc.pass.x == 0u ? imageLoad(filteredDirect[0], pixel).rgb : imageLoad(filteredDirect[1], pixel).rgb;
+		light += pc.pass.y == 0u ? imageLoad(filteredIndirect[0], pixel).rgb : imageLoad(filteredIndirect[1], pixel).rgb;
+	}
+	vec3 color = light * imageLoad(albedoImage, pixel).rgb + unpackColor(imageLoad(addedImage, pixel).r);
+	imageStore(sceneColor, pixel, vec4(color, 1.0));
 }

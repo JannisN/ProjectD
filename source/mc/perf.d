@@ -19,7 +19,7 @@ enum CpuPart {
 	scenewait, // waits for the game thread
 	upload, // copies new chunks to the gpu
 	record, // tells the gpu what to do
-	gpu, // waits for the gpu
+	gpu, // waits until the gpu has finished the last frame but one
 	present,
 	count
 }
@@ -28,9 +28,9 @@ static immutable string[CpuPart.count] cpuNames = ["network", "game", "meshing",
 
 // what the gpu does
 enum GpuPass {
-	acceleration, shadow, opaque, water, pathtrace, temporal, filter, composite, antialiasing, hud, count
+	acceleration, shadow, opaque, water, gbuffer, cache, direct, indirect, gradient, temporal, filter, composite, antialiasing, hud, count
 }
-static immutable string[GpuPass.count] gpuNames = ["accel. structures", "shadow map", "blocks, sky", "water", "path tracing", "temporal", "a-trous filter", "composite", "anti aliasing", "hud"];
+static immutable string[GpuPass.count] gpuNames = ["accel. structures", "shadow map", "blocks, sky", "water", "g-buffer", "radiance cache", "direct light", "indirect light", "changes", "temporal", "a-trous filter", "composite", "anti aliasing", "hud"];
 
 struct FramePerf {
 	float total = 0; // milliseconds since the last frame was finished

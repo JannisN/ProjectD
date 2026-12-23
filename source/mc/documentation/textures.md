@@ -109,8 +109,8 @@ $$
    if they are smaller than a pixel ($w=1$) nothing changes.
 
 **The normal.** From the texel follows $\nabla h=-(u\,n_x+v\,n_y)/n_z$ in texture coordinates. Models can be turned in any way, but two
-directions in the surface are known both in the world ($\Delta P_1,\Delta P_2$) and in texture coordinates ($\Delta T_1,\Delta T_2$): the edges of
-the triangle in the path tracer, the derivatives in the rasterizer. With $\Delta h_i=\nabla h\cdot\Delta T_i$
+directions in the surface are known both in the world ($\Delta P_1,\Delta P_2$) and in texture coordinates ($\Delta T_1,\Delta T_2$): how both
+change from one pixel to the next (the path tracer rasterizes what the camera sees, too). With $\Delta h_i=\nabla h\cdot\Delta T_i$
 
 $$
 r_1=\Delta P_2\times n,\quad r_2=n\times\Delta P_1,\quad \det=\Delta P_1\cdot r_1,\qquad
@@ -118,14 +118,14 @@ n' = \operatorname{normalize}\!\left(n-\frac{r_1\,\Delta h_1+r_2\,\Delta h_2}{\d
 $$
 
 (after M. Mikkelsen, *Bump Mapping Unparametrized Surfaces on the GPU*, 2010). It needs no stored tangents. How the
-light uses $n'$ is described in [pathtracing.md](pathtracing.md), section 6.
+light uses $n'$ is described in [pathtracing.md](pathtracing.md), section 8.1.
 
 ## 6. Far away
 
 If a pixel of the screen covers several texels, they flicker as soon as the camera moves. So `texture_images.d` makes smaller copies of every tile when it is
 loaded (**mipmaps**), each with half the size of the one before. Colors are averaged as linear light. The gpu chooses the copy whose
-texels are as large as a pixel. The shader tells it the size of the pixel on the surface: the rasterizer from its derivatives, the path tracer from the distance
-of the hit. Light paths deliberately read smaller copies (8 times blurrier, reflections 2 times), nobody sees their details.
+texels are as large as a pixel. The shader tells it the size of the pixel on the surface, which it knows from the derivatives. Where a ray hits something there are none, the size follows from the length
+of the ray. Light paths deliberately read small copies, nobody sees their details, and leave out the normal map.
 
 Surfaces seen from the side are squeezed in one direction only; anisotropic filtering takes several samples along the longer one, if the device can.
 

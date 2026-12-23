@@ -12,7 +12,7 @@ layout(set = 0, binding = TEXTURE_BINDING + 1) uniform sampler2DArray textureNor
 // the same numbers as in mc/mesh.d
 const uint matGrass = 1u, matDirt = 2u, matWood = 5u;
 const uint materialMask = 0xffu;
-const uint heldFlag = 0x100u; // what the player holds in the hand, moves with the camera
+const uint heldFlag = 0x100u; // what the player holds in the hand, moves with the camera (rasterizer)
 
 // where and in which directions a texture lies on a face
 struct TextureFace {
@@ -77,6 +77,14 @@ vec3 surfaceDetail(float blocks, uint material, vec3 base, TextureFace f, vec2 d
 	n.xy -= 1.0 / 255.0;
 	slope = -(f.u * n.x + f.v * n.y) / max(n.z, 0.1);
 	return textureGrad(textureColors, place, dx, dy).rgb * base * textureTint[material];
+}
+
+// only the color, for surfaces that are not seen directly. pixel: size in blocks of what is averaged
+vec3 surfaceColor(float blocks, uint material, vec3 base, TextureFace f, float pixel) {
+	material &= materialMask;
+	vec2 size = vec2(textureSize(textureColors, 0).xy);
+	vec3 place = vec3(f.at * vec2(1.0, -1.0) / blocks, textureLayer(material, f));
+	return textureLod(textureColors, place, log2(max(pixel * size.x / blocks, 1.0))).rgb * base * textureTint[material];
 }
 
 // The normal n of a surface bent by the slope of the height. dP1, dP2: two directions within the surface in

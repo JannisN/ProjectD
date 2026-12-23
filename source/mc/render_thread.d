@@ -15,6 +15,8 @@ import mc.mesh;
 import mc.hud : HudVertex;
 import mc.perf;
 import mc.renderer;
+import mc.lights : Light;
+public import mc.list;
 import mc.threads;
 import mc.vmath;
 import core.stdc.string : memcpy;
@@ -22,31 +24,50 @@ import core.stdc.string : memcpy;
 // the number of a mesh, 0: none
 alias MeshHandle = uint;
 
-// a list that keeps its memory
-struct List(T) {
-	Vector!T items;
-	size_t count;
+// parts of the path tracer that can be turned off to see what they do, the same bits as in shaders/frame.glsl
+enum PathFeature : uint {
+	lamps = 1, // aims at lamps
+	temporalReuse = 2, // good lamp samples are kept for the next frames
+	spatialReuse = 4, // and given to the neighbours
+	cache = 8, // paths end in the radiance cache
+	gradients = 16, // the history reacts to changes of the light
+	blueNoise = 32,
+	meanVariance = 64, // the filter knows how much the average still varies
+}
+enum uint defaultFeatures = PathFeature.lamps | PathFeature.cache | PathFeature.gradients | PathFeature.blueNoise | PathFeature.meanVariance;
 
-	void clear() {
-		count = 0;
-	}
-	void add(T t) {
-		if (count >= items.length) items.resize(count * 2 + 64);
-		items[count++] = t;
-	}
-	void set(const(T)[] from) {
-		if (items.length < from.length) items.resize(from.length + from.length / 2);
-		if (from.length > 0) memcpy(items.ptr, from.ptr, from.length * T.sizeof);
-		count = from.length;
-	}
-	const(T)[] slice() const {
-		return count == 0 ? null : items.t[0 .. count];
-	}
+// The path tracer without tricks, averaged over many frames, to compare with. The camera has to stand still
+struct Reference {
+	uint samples; // paths per pixel, 0: off
+	uint bounces = 3;
+	bool byChance; // does not aim at lamps
+	char[200] file = 0; // where the picture is saved when it is finished
+}
+
+// Something whose vertices are made again for every frame, with a number by which it is found in the last one
+struct MovingRange {
+	uint id;
+	uint first, count; // vertices
+}
+enum MovingKind : uint { player, entity, particle }
+uint movingId(MovingKind kind, uint number) {
+	return kind << 30 | (number & 0x3fffffff);
+}
+
+// something that is drawn with a mesh that never changes
+struct Model {
+	uint id;
+	MeshHandle mesh;
+	float[4][3] place; // rows of a matrix
+	uint light; // sky and block light, 16 bits each
+	bool hurt;
 }
 
 // what the player can choose
 struct RenderSettings {
 	bool pathTracing;
+	uint features = defaultFeatures; // of the path tracer
+	Reference reference;
 	bool antiAliasing = true;
 	uint textures = 1; // 0: 8 x 8, 1: 16 x 16, 2: 128 x 128 texels per block
 	float scale = 1; // resolution of the scene, 1: that of the window
@@ -59,11 +80,13 @@ struct Frame {
 	Vec3 sun;
 	float time = 0;
 	bool resetHistory; // nothing of the frames before can be used
-	uint maxHistory = 64; // how many frames the path tracer averages
+	char[200] capture = 0; // save the scene as this file
 	float fogEnd = 100; // rasterizer: blocks at which the distance fog is complete
 	List!MeshHandle opaque, water; // visible
-	List!MeshHandle shadows; // rasterizer: everything that casts shadows, also outside of the view
+	List!MeshHandle around; // everything near, also outside of the view, for shadows and rays
 	List!Vertex creatures; // models that change in every frame
+	List!MovingRange ranges; // which vertices of them belong together
+	List!Model models; // minecarts, things that lie around
 	List!Vertex held; // what the player holds in the hand
 	List!HudVertex hud;
 	float[CpuPart.count] cpu = 0; // the times of the game thread
@@ -74,6 +97,10 @@ private struct MeshJob {
 	MeshHandle handle;
 	Vertex* vertices; // null: remove the mesh
 	uint count;
+	Light* lamps;
+	uint lampCount;
+	bool isChunk;
+	int cx, cz;
 }
 
 struct RenderThread {
@@ -120,14 +147,17 @@ struct RenderThread {
 		mutex.unlock();
 		published.set();
 		thread.join();
-		foreach (ref j; jobs.items[0 .. jobs.count]) {
-			if (j.vertices !is null) free(j.vertices);
-		}
+		foreach (ref j; jobs.items[0 .. jobs.count]) discard(j);
 		jobs.clear();
 		mutex.dispose();
 		published.dispose();
 		taken.dispose();
 		initialized = false;
+	}
+
+	private static void discard(ref MeshJob j) {
+		if (j.vertices !is null) free(j.vertices);
+		if (j.lamps !is null) free(j.lamps);
 	}
 
 	// ---- game thread ----
@@ -146,6 +176,7 @@ struct RenderThread {
 			// it is replaced, but what it says must not get lost
 			free = waiting;
 			if (frames[waiting].resetHistory) f.resetHistory = true;
+			if (frames[waiting].capture[0] != 0) f.capture = frames[waiting].capture;
 			foreach (i, v; frames[waiting].cpu) f.cpu[i] += v;
 		} else {
 			foreach (i; 0 .. 3) {
@@ -177,9 +208,29 @@ struct RenderThread {
 		return jobs.count;
 	}
 
-	MeshHandle createMesh(const(Vertex)[] vertices) {
-		if (vertices.length == 0) return 0;
+	// the blocks of a chunk and what glows there
+	MeshHandle createChunk(const(Vertex)[] vertices, const(Light)[] lamps, int cx, int cz) {
 		MeshJob job;
+		job.isChunk = true;
+		job.cx = cx;
+		job.cz = cz;
+		if (lamps.length > 0) {
+			job.lamps = cast(Light*) malloc(lamps.length * Light.sizeof);
+			memcpy(job.lamps, lamps.ptr, lamps.length * Light.sizeof);
+			job.lampCount = cast(uint) lamps.length;
+		}
+		return createMesh(vertices, job);
+	}
+
+	MeshHandle createMesh(const(Vertex)[] vertices) {
+		return createMesh(vertices, MeshJob());
+	}
+
+	private MeshHandle createMesh(const(Vertex)[] vertices, MeshJob job) {
+		if (vertices.length == 0) {
+			discard(job);
+			return 0;
+		}
 		if (freeHandles.count > 0) job.handle = freeHandles.items[--freeHandles.count];
 		else job.handle = nextHandle++;
 		job.vertices = cast(Vertex*) malloc(vertices.length * Vertex.sizeof);
@@ -192,7 +243,7 @@ struct RenderThread {
 	// the frames that were published before still show it
 	void destroyMesh(MeshHandle handle) {
 		if (handle == 0) return;
-		addJob(MeshJob(handle, null, 0));
+		addJob(MeshJob(handle));
 		// may be used again right away, the jobs are done in order
 		freeHandles.add(handle);
 	}
@@ -257,7 +308,9 @@ struct RenderThread {
 		whole.start();
 		float[CpuPart.count] cpu = 0;
 		while (!quits()) {
-			// First wait for the screen and only then take the frame, so that it is as new as possible
+			// First wait for the gpu and the screen and only then take the frame, so that it is as new as possible
+			renderer.waitForGpu();
+			cpu[CpuPart.gpu] += watch.lap();
 			bool ready = renderer.acquire();
 			cpu[CpuPart.image] += watch.lap();
 			if (!ready && !renderer.needsResize) continue;
@@ -267,18 +320,18 @@ struct RenderThread {
 			foreach (ref j; work.items[0 .. work.count]) {
 				if (j.vertices is null) {
 					renderer.destroyMesh(j.handle);
-				} else {
-					renderer.createMesh(j.handle, j.vertices[0 .. j.count]);
-					free(j.vertices);
+					continue;
 				}
+				renderer.createMesh(j.handle, j.vertices[0 .. j.count]);
+				if (j.isChunk) renderer.chunkChanged(j.handle, j.lamps[0 .. j.lampCount], j.cx, j.cz);
+				discard(j);
 			}
 			uint uploads = cast(uint) work.count;
 			work.clear();
 			cpu[CpuPart.upload] += watch.lap();
 			if (!renderer.prepare(*f)) continue;
-			cpu[CpuPart.record] += watch.lap();
 			renderer.submit();
-			cpu[CpuPart.gpu] += watch.lap();
+			cpu[CpuPart.record] += watch.lap();
 			renderer.present();
 			cpu[CpuPart.present] += watch.lap();
 

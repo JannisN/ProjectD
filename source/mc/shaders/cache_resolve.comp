@@ -1,0 +1,53 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// Adds the samples of this frame to the averages of the radiance cache, and frees entries that nobody has used for a while
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+#define FRAME_BINDING 9
+#include "frame.glsl"
+const float PI = 3.14159265;
+vec3 tangentOf(vec3 n) { return n; } // (not needed here)
+float nextFloat() { return 0.0; }
+#define CACHE_ACCESS
+#include "cache.glsl"
+
+const float longest = 128.0; // samples that the average is made of at most
+const float changed = 6.0; // the same near a change
+
+// how many samples may the old average count as?
+float limitFor(uint check) {
+	ivec2 chunk = ivec2(check & 63u, (check >> 6) & 63u);
+	for (int i = 0; i < 8; i++) {
+		uint c = frame.changes[i / 4][i % 4];
+		if ((c & 1u) == 0u) continue;
+		if ((c & 2u) != 0u) return changed; // everything
+		ivec2 d = abs(chunk - ivec2((c >> 8) & 63u, (c >> 16) & 63u));
+		d = min(d, 64 - d);
+		int reach = (c & 4u) != 0u ? 2 : 1;
+		if (max(d.x, d.y) <= reach) return changed;
+	}
+	return longest;
+}
+
+void main() {
+	uint at = gl_GlobalInvocationID.x;
+	uint check = cache[at].check;
+	if (check == 0u) return;
+	uint count = cache[at].sum[3];
+	if (count == 0u && frame.misc.x - cache[at].used > 120u) {
+		cache[at].check = 0u;
+		cache[at].light = uvec2(0u);
+		return;
+	}
+	vec4 old = vec4(unpackHalf2x16(cache[at].light.x), unpackHalf2x16(cache[at].light.y));
+	old.a = min(old.a, limitFor(check));
+	if (count > 0u) {
+		vec3 light = vec3(cache[at].sum[0], cache[at].sum[1], cache[at].sum[2]) / (4096.0 * float(count));
+		float all = old.a + float(count);
+		old = vec4(mix(old.rgb, light, float(count) / all), min(all, longest));
+		for (int i = 0; i < 4; i++) cache[at].sum[i] = 0u;
+	}
+	cache[at].light = uvec2(packHalf2x16(old.xy), packHalf2x16(old.zw));
+}

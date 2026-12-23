@@ -85,7 +85,6 @@ struct GameClient {
 	int deathCount;
 	Shot[128] shots; // like breaks
 	int shotCount;
-	bool worldChanged; // set whenever a chunk or block changed, the renderer resets this
 
 	@disable this(ref return scope GameClient rhs);
 
@@ -225,7 +224,6 @@ struct GameClient {
 					// (light crosses the borders, also diagonally)
 					world.markNeighbours(cx, cz);
 					chunksReceived++;
-					worldChanged = true;
 				}
 				break;
 			}
@@ -236,7 +234,6 @@ struct GameClient {
 					noteBreak(x, y, z, b);
 					world.setBlock(x, y, z, b);
 					blockUpdates++;
-					worldChanged = true;
 				}
 				break;
 			}
@@ -518,7 +515,6 @@ struct GameClient {
 		if (!connected) return;
 		noteBreak(x, y, z, block);
 		world.setBlock(x, y, z, block);
-		worldChanged = true;
 		connection.send(MsgType.setBlock, (ref Writer w) {
 			w.i32(x);
 			w.i32(y);

@@ -2,82 +2,86 @@
 #extension GL_GOOGLE_include_directive : require
 
 // Edge stopping a-trous wavelet filter (5x5 B3 spline with growing step size), see common.glsl.
-// Iteration 0 also feeds its result back into the history so that the noise does not accumulate there.
+// Iteration 0 also feeds the indirect light back into the history so that the noise does not accumulate there.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 #include "common.glsl"
 
-vec3 positionOf(uint cur, ivec2 p, float t) {
-	return frame.pos.xyz + rayDirection(vec2(p) + 0.5) * t;
+// pass.x: iteration, pass.y: 1 = both, 0 = only the indirect light
+vec4 loadDirect(ivec2 p) { return (pc.pass.x & 1u) == 0u ? imageLoad(filteredDirect[0], p) : imageLoad(filteredDirect[1], p); }
+void storeDirect(ivec2 p, vec4 v) { if ((pc.pass.x & 1u) == 0u) imageStore(filteredDirect[1], p, v); else imageStore(filteredDirect[0], p, v); }
+vec4 loadIndirect(ivec2 p) { return (pc.pass.x & 1u) == 0u ? imageLoad(filteredIndirect[0], p) : imageLoad(filteredIndirect[1], p); }
+void storeIndirect(ivec2 p, vec4 v) { if ((pc.pass.x & 1u) == 0u) imageStore(filteredIndirect[1], p, v); else imageStore(filteredIndirect[0], p, v); }
+
+float tolerance(float variance) {
+	return 4.0 * sqrt(max(variance, 0.0)) + 0.02;
 }
 
 void main() {
 	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
 	ivec2 size = frameSize();
 	if (pixel.x >= size.x || pixel.y >= size.y) return;
-	uint cur = pc.pass.x;
-	uint iteration = pc.pass.y;
-	uint src = iteration & 1u;
-	uint dst = src ^ 1u;
+	uint iteration = pc.pass.x;
+	bool both = pc.pass.y != 0u;
 	int stepSize = 1 << int(iteration);
 
-	vec4 center = loadFiltered(src, pixel);
-	vec4 g = loadG(cur, pixel);
-	if (g.w < 0.0) {
-		storeFiltered(dst, pixel, center);
+	vec4 indirect = loadIndirect(pixel), direct = both ? loadDirect(pixel) : vec4(0.0);
+	float distance = imageLoad(distanceImage[0], pixel).r;
+	if (distance < 0.0) {
+		storeIndirect(pixel, indirect);
+		if (both) storeDirect(pixel, direct);
 		return;
 	}
-	vec3 centerPos = positionOf(cur, pixel, g.w);
-	float centerLum = luminance(center.rgb);
+	vec3 n = unpackNormal(imageLoad(normalImage[0], pixel).rg);
+	vec3 center = positionOf(pixel, distance);
 
-	// the variance is smoothed a bit to get a stable estimate for the luminance edge stopping
-	float variance = 0.0;
-	{
-		float ws = 0.0;
-		for (int y = -1; y <= 1; y++) {
-			for (int x = -1; x <= 1; x++) {
-				ivec2 q = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
-				float w = (x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0);
-				variance += w * loadFiltered(src, q).a;
-				ws += w;
-			}
+	// the variance is smoothed a bit to get a stable estimate
+	vec2 variance = vec2(0.0);
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) {
+			ivec2 q = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
+			float w = (x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0) / 16.0;
+			variance.y += w * loadIndirect(q).a;
+			if (both) variance.x += w * loadDirect(q).a;
 		}
-		variance /= ws;
 	}
-	float sigmaLum = 4.0 * sqrt(max(variance, 0.0)) + 0.02;
+	vec2 l = vec2(luminance(direct.rgb), luminance(indirect.rgb));
+	vec2 sigma = vec2(tolerance(variance.x), tolerance(variance.y));
 
 	const float kernel[3] = float[3](3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0);
-	vec3 sumColor = vec3(0.0);
-	float sumVariance = 0.0;
-	float sumWeight = 0.0;
+	float w0 = kernel[0] * kernel[0];
+	vec4 sumDirect = vec4(direct.rgb * w0, direct.a * w0 * w0), sumIndirect = vec4(indirect.rgb * w0, indirect.a * w0 * w0);
+	vec2 sumWeight = vec2(w0);
 	for (int y = -2; y <= 2; y++) {
 		for (int x = -2; x <= 2; x++) {
 			ivec2 q = pixel + ivec2(x, y) * stepSize;
-			if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
-			vec4 gq = loadG(cur, q);
-			if (gq.w < 0.0) continue;
-			vec4 s = loadFiltered(src, q);
-			float w = kernel[abs(x)] * kernel[abs(y)];
+			if ((x == 0 && y == 0) || q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
+			float dq = imageLoad(distanceImage[0], q).r;
+			if (dq < 0.0) continue;
 			// normals
-			w *= pow(max(dot(g.xyz, gq.xyz), 0.0), 64.0);
+			float w = kernel[abs(x)] * kernel[abs(y)] * pow(max(dot(n, unpackNormal(imageLoad(normalImage[0], q).rg)), 0.0), 64.0);
 			// distance to the tangent plane of the center pixel
-			float planeDistance = abs(dot(g.xyz, positionOf(cur, q, gq.w) - centerPos));
-			w *= exp(-planeDistance / (0.03 + 0.01 * g.w));
-			// luminance
-			w *= exp(-abs(centerLum - luminance(s.rgb)) / sigmaLum);
-			sumColor += w * s.rgb;
-			sumVariance += w * w * s.a;
-			sumWeight += w;
+			w *= exp(-abs(dot(n, positionOf(q, dq) - center)) / (0.03 + 0.01 * distance));
+			if (w < 1e-4) continue;
+			vec4 c = loadIndirect(q);
+			float wl = w * exp(-abs(l.y - luminance(c.rgb)) / sigma.y);
+			sumIndirect += vec4(c.rgb * wl, c.a * wl * wl);
+			sumWeight.y += wl;
+			if (both) {
+				c = loadDirect(q);
+				wl = w * exp(-abs(l.x - luminance(c.rgb)) / sigma.x);
+				sumDirect += vec4(c.rgb * wl, c.a * wl * wl);
+				sumWeight.x += wl;
+			}
 		}
 	}
-	vec4 result = center;
-	if (sumWeight > 1e-5) {
-		result = vec4(sumColor / sumWeight, sumVariance / (sumWeight * sumWeight));
+	indirect = sumIndirect / vec4(sumWeight.yyy, sumWeight.y * sumWeight.y);
+	storeIndirect(pixel, indirect);
+	if (both) {
+		direct = sumDirect / vec4(sumWeight.xxx, sumWeight.x * sumWeight.x);
+		storeDirect(pixel, direct);
 	}
-	storeFiltered(dst, pixel, result);
-	if (iteration == 0u) {
-		vec4 h = loadHistory(cur, pixel);
-		storeHistory(cur, pixel, vec4(result.rgb, h.a));
-	}
+	// (not the direct light: while the camera moves it would be blurred again in every frame, until thin shadows are gone)
+	if (iteration == 0u) imageStore(historyIndirect[0], pixel, vec4(indirect.rgb, imageLoad(historyIndirect[0], pixel).a));
 }

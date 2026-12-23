@@ -1,101 +1,125 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 
-// Temporal accumulation with reprojection, see common.glsl
+// Averages the light over the frames, see common.glsl
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 #include "common.glsl"
 
+// the part of the average that is replaced because the light has changed
+float changeOf(vec2 g) {
+	return clamp((abs(g.x) / (g.y + 1e-3) - 0.03) * 1.2, 0.0, 1.0);
+}
+
+vec4 cubic(float f) {
+	return 0.5 * vec4(((2.0 - f) * f - 1.0) * f, (3.0 * f - 5.0) * f * f + 2.0, ((4.0 - 3.0 * f) * f + 1.0) * f, (f - 1.0) * f * f);
+}
+
+// The direct light between the pixels, with a Catmull-Rom spline: with the usual linear one thin shadows would be blurred
+// a bit more in every frame in which the camera moves. False if not all 16 pixels belong to the surface.
+bool sharpHistory(ivec2 base, vec2 f, vec3 n, float expected, out vec3 light) {
+	vec4 wx = cubic(f.x), wy = cubic(f.y);
+	vec3 low = vec3(1e9), high = vec3(0.0);
+	light = vec3(0.0);
+	for (int j = 0; j < 4; j++) {
+		for (int i = 0; i < 4; i++) {
+			ivec2 q = base + ivec2(i, j) - 1;
+			if (!sameSurface(q, n, expected)) return false;
+			vec3 c = imageLoad(historyDirect[1], q).rgb;
+			light += wx[i] * wy[j] * c;
+			if (i == 1 || i == 2) if (j == 1 || j == 2) {
+				low = min(low, c);
+				high = max(high, c);
+			}
+		}
+	}
+	light = clamp(light, low, high);
+	return true;
+}
+
 void main() {
 	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
 	ivec2 size = frameSize();
 	if (pixel.x >= size.x || pixel.y >= size.y) return;
-	uint cur = pc.pass.x;
-	uint prev = cur ^ 1u;
 
-	vec3 noisy = imageLoad(noisyImage, pixel).rgb;
-	float lum = luminance(noisy);
-	vec4 g = loadG(cur, pixel);
-
-	// luminance statistics of the 3x3 neighbourhood, used while the history is short
-	float sum = 0.0, sum2 = 0.0;
-	for (int y = -1; y <= 1; y++) {
-		for (int x = -1; x <= 1; x++) {
-			ivec2 q = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
-			float lq = luminance(imageLoad(noisyImage, q).rgb);
-			sum += lq;
-			sum2 += lq * lq;
-		}
-	}
-	float spatialVariance = max(sum2 / 9.0 - (sum / 9.0) * (sum / 9.0), 0.0);
-
-	if (g.w < 0.0) {
-		// sky, nothing to accumulate
-		storeHistory(cur, pixel, vec4(noisy, 1.0));
-		storeMoments(cur, pixel, vec4(lum, lum * lum, 0.0, 0.0));
-		storeFiltered(0u, pixel, vec4(noisy, 0.0));
+	float distance = imageLoad(distanceImage[0], pixel).r;
+	if (distance < 0.0) {
+		// nothing to filter
+		imageStore(historyDirect[0], pixel, vec4(0.0));
+		imageStore(historyIndirect[0], pixel, vec4(0.0));
+		imageStore(moments[0], pixel, vec4(0.0));
+		imageStore(filteredDirect[0], pixel, vec4(0.0));
+		imageStore(filteredIndirect[0], pixel, vec4(0.0));
 		return;
 	}
+	vec3 direct = unpackColor(imageLoad(noisyDirect[0], pixel).r), indirect = unpackColor(imageLoad(noisyIndirect[0], pixel).r);
+	vec3 n = unpackNormal(imageLoad(normalImage[0], pixel).rg);
 
 	// where was this surface point in the last frame
-	vec3 dir = rayDirection(vec2(pixel) + 0.5);
-	vec3 world = frame.pos.xyz + dir * g.w;
-	vec3 v = world - frame.prevPos.xyz;
-	float z = dot(v, frame.prevForward.xyz);
-	float dist = length(v);
-
-	vec3 historyColor = vec3(0.0);
-	vec2 historyMoments = vec2(0.0);
-	float historyLength = 0.0;
+	vec4 sumDirect = vec4(0.0), sumIndirect = vec4(0.0), sumMoments = vec4(0.0);
 	float weightSum = 0.0;
-	// what the player holds stays where it is on the screen
-	bool held = imageLoad(albedoImage, pixel).a < 0.5;
-	if (frame.settings.x == 0u && (z > 0.01 || held)) {
-		vec2 ndc = vec2(
-			dot(v, frame.prevRight.xyz) / (z * frame.prevForward.w * frame.prevRight.w),
-			-dot(v, frame.prevUp.xyz) / (z * frame.prevForward.w));
-		vec2 pf = (ndc * 0.5 + 0.5) * vec2(size) - 0.5;
-		if (held) pf = vec2(pixel);
-		ivec2 base = ivec2(floor(pf));
-		vec2 fr = pf - vec2(base);
+	vec4 motion = imageLoad(motionImage, pixel);
+	if (frame.settings.x == 0u && motion.z >= 0.0) {
+		vec2 p = vec2(pixel) + motion.xy * vec2(size);
+		ivec2 base = ivec2(floor(p));
+		vec2 f = p - vec2(base);
 		for (int j = 0; j < 2; j++) {
 			for (int i = 0; i < 2; i++) {
+				float w = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y);
 				ivec2 q = base + ivec2(i, j);
-				if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
-				vec4 gp = loadG(prev, q);
-				// same surface? (distance along the ray and normal)
-				if (gp.w < 0.0 || abs(gp.w - (held ? g.w : dist)) > 0.05 * dist + 0.05 || dot(gp.xyz, g.xyz) < 0.85) continue;
-				float w = (i == 0 ? 1.0 - fr.x : fr.x) * (j == 0 ? 1.0 - fr.y : fr.y);
-				vec4 h = loadHistory(prev, q);
-				historyColor += w * h.rgb;
-				historyLength += w * h.a;
-				historyMoments += w * loadMoments(prev, q).rg;
+				if (w <= 0.0 || !sameSurface(q, n, motion.z)) continue;
+				sumDirect += w * imageLoad(historyDirect[1], q);
+				sumIndirect += w * imageLoad(historyIndirect[1], q);
+				sumMoments += w * imageLoad(moments[1], q);
 				weightSum += w;
 			}
 		}
+		vec3 sharp;
+		if (weightSum > 0.999 && min(f.x, f.y) >= 0.0 && max(abs(f.x - 0.5), abs(f.y - 0.5)) < 0.499
+			&& sharpHistory(base, f, n, motion.z, sharp)) sumDirect.rgb = sharp * weightSum;
 	}
 
-	vec3 color;
-	vec2 mom;
-	float len;
+	vec2 l = vec2(luminance(direct), luminance(indirect));
+	vec4 newMoments = vec4(l.x, l.x * l.x, l.y, l.y * l.y);
+	vec2 count = vec2(1.0); // frames in the average
+	vec2 alpha = vec2(1.0);
 	if (weightSum > 0.01) {
-		historyColor /= weightSum;
-		historyMoments /= weightSum;
-		historyLength /= weightSum;
-		len = min(historyLength + 1.0, float(frame.settings.y));
-		float alpha = 1.0 / len;
-		color = mix(historyColor, noisy, alpha);
-		mom = mix(historyMoments, vec2(lum, lum * lum), alpha);
-	} else {
-		len = 1.0;
-		color = noisy;
-		mom = vec2(lum, lum * lum);
+		// Reading between the pixels blurs a bit in every frame, thin shadows would be gone after a few steps. The direct
+		// light has little noise and gets along with a short average while the point moves over the screen
+		vec2 longest = vec2(motion.xy == vec2(0.0) ? float(frame.settings.y) : 4.0, float(frame.settings.y));
+		count = min(vec2(sumDirect.a, sumIndirect.a) / weightSum + 1.0, longest);
+		alpha = 1.0 / count;
+		if (feature(useGradients)) {
+			vec4 g = imageLoad(gradientImage[0], pixel / 3);
+			alpha = mix(alpha, vec2(1.0), vec2(changeOf(g.xy), changeOf(g.zw)));
+			count = 1.0 / alpha;
+		}
+		direct = mix(sumDirect.rgb / weightSum, direct, alpha.x);
+		indirect = mix(sumIndirect.rgb / weightSum, indirect, alpha.y);
+		newMoments = mix(sumMoments / weightSum, newMoments, alpha.xxyy);
 	}
-	float variance = max(mom.y - mom.x * mom.x, 0.0);
-	if (len < 4.0) variance = max(variance, spatialVariance);
+	vec2 variance = max(newMoments.yw - newMoments.xz * newMoments.xz, vec2(0.0));
+	if (min(count.x, count.y) < 4.0) {
+		// that says little yet, look at the neighbours as well
+		vec4 sum = vec4(0.0);
+		for (int y = -1; y <= 1; y++) {
+			for (int x = -1; x <= 1; x++) {
+				ivec2 q = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
+				float a = luminance(unpackColor(imageLoad(noisyDirect[0], q).r)), b = luminance(unpackColor(imageLoad(noisyIndirect[0], q).r));
+				sum += vec4(a, a * a, b, b * b);
+			}
+		}
+		sum /= 9.0;
+		vec2 around = max(sum.yw - sum.xz * sum.xz, vec2(0.0));
+		variance = mix(max(variance, around), variance, greaterThanEqual(count, vec2(4.0)));
+	}
+	// the average varies less than its samples
+	if (feature(useMeanVariance)) variance *= alpha / (2.0 - alpha);
 
-	storeHistory(cur, pixel, vec4(color, len));
-	storeMoments(cur, pixel, vec4(mom, 0.0, 0.0));
-	storeFiltered(0u, pixel, vec4(color, variance));
+	imageStore(historyDirect[0], pixel, vec4(direct, count.x));
+	imageStore(historyIndirect[0], pixel, vec4(indirect, count.y));
+	imageStore(moments[0], pixel, newMoments);
+	imageStore(filteredDirect[0], pixel, vec4(direct, variance.x));
+	imageStore(filteredIndirect[0], pixel, vec4(indirect, variance.y));
 }

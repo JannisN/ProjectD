@@ -1,0 +1,31 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+
+// light that has bounced at least once, or comes from the sky, see common.glsl
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "common.glsl"
+#include "random.glsl"
+#include "trace.glsl"
+#include "lights.glsl"
+
+#define CACHE_ACCESS readonly
+#include "cache.glsl"
+#include "paths.glsl"
+
+void main() {
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 size = frameSize();
+	if (pixel.x >= size.x || pixel.y >= size.y) return;
+	float distance = imageLoad(distanceImage[0], pixel).r;
+	vec3 light = vec3(0.0);
+	if (distance >= 0.0) {
+		seedRandom(pixel, frame.misc.x, 1u);
+		light = indirectLight(pixel, frame.misc.x, positionOf(pixel, distance), unpackNormal(imageLoad(normalImage[0], pixel).rg));
+	}
+	imageStore(noisyIndirect[0], pixel, uvec4(packColor(light)));
+}

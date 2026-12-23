@@ -1,0 +1,161 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+
+// The light that comes straight from the sun and from lamps: one ray to the sun and one to a lamp that was chosen among
+// many. Also everything that is not filtered: sky, glowing surfaces, water. See common.glsl
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "common.glsl"
+#include "random.glsl"
+#include "trace.glsl"
+#include "lights.glsl"
+
+#define CACHE_ACCESS readonly
+#include "cache.glsl"
+#include "paths.glsl"
+layout(set = 0, binding = 26, std430) writeonly buffer ReservoirsNow {
+	uvec4 reservoirsNow[];
+};
+layout(set = 0, binding = 27, std430) readonly buffer ReservoirsBefore {
+	uvec4 reservoirsBefore[];
+};
+
+// samples that are combined: the own one, that of the last frame and those of its neighbours
+const int maxInputs = 5;
+struct Input {
+	vec3 x, n;
+	Reservoir r;
+};
+
+// Reuse of the choices of the last frame. Sources that see a lamp under different angles may be combined as long as each
+// sample is weighted by how likely it was in all of them: m_i(y) = c_i t_i(y) / sum_j c_j t_j(y), t: brightness
+// without shadows (generalized balance heuristic). Since shadows are looked for only after the choice, they do not matter here
+Reservoir reuse(ivec2 pixel, vec3 x, vec3 n, Reservoir own) {
+	Input inputs[maxInputs];
+	inputs[0] = Input(x, n, own);
+	int count = 1;
+	vec4 motion = imageLoad(motionImage, pixel);
+	ivec2 size = frameSize();
+	ivec2 before = ivec2(floor(vec2(pixel) + 0.5 + motion.xy * vec2(size)));
+	if (frame.settings.x != 0u || motion.z < 0.0) return own;
+	int tries = feature(useSpatialReuse) ? 4 : 1;
+	for (int i = feature(useTemporalReuse) ? 0 : 1; i < tries; i++) {
+		ivec2 q = before;
+		float r = 20.0 * sqrt(nextFloat()), phi = 2.0 * PI * nextFloat();
+		if (i > 0) q += ivec2(round(r * vec2(cos(phi), sin(phi))));
+		if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
+		float d = imageLoad(distanceImage[1], q).r;
+		if (d < 0.0) continue;
+		vec3 nq = unpackNormal(imageLoad(normalImage[1], q).rg), xq = previousPosition(q, d);
+		if (dot(n, nq) < 0.9 || (i == 0 ? !sameSurface(q, n, motion.z) : abs(dot(n, xq - x)) > 0.1 * d)) continue;
+		uvec4 p = reservoirsBefore[q.y * size.x + q.x];
+		inputs[count++] = Input(xq, nq, Reservoir(p.x, p.y, uintBitsToFloat(p.z), uintBitsToFloat(p.w)));
+	}
+	Reservoir result = Reservoir(noLight, 0u, 0.0, 0.0);
+	float sum = 0.0, best = 0.0;
+	for (int i = 0; i < count; i++) {
+		Reservoir r = inputs[i].r;
+		result.confidence += r.confidence;
+		float choice = nextFloat();
+		if (r.light == noLight || r.weight <= 0.0) continue;
+		float here = target(x, n, r.light, r.point);
+		if (here <= 0.0) continue;
+		float own_ = 0.0, all = 0.0;
+		for (int j = 0; j < count; j++) {
+			float t = inputs[j].r.confidence * (j == 0 ? here : target(inputs[j].x, inputs[j].n, r.light, r.point));
+			all += t;
+			if (j == i) own_ = t;
+		}
+		if (own_ <= 0.0) continue;
+		float w = own_ / all * here * r.weight;
+		sum += w;
+		if (choice * sum < w) {
+			result.light = r.light;
+			result.point = r.point;
+			best = here;
+		}
+	}
+	result.weight = best > 0.0 ? sum / best : 0.0;
+	result.confidence = min(result.confidence, 20.0);
+	return result;
+}
+
+// what a mirror sees: the sky, or a surface with a simple light
+vec3 reflection(vec3 from, vec3 dir) {
+	vec3 sunDir = normalize(frame.sun.xyz);
+	Hit r = trace(from, dir);
+	if (!r.hit) return skyView(dir, sunDir, frame.sun.w);
+	if (r.emissive) return r.albedo * 9.0;
+	vec3 y = from + dir * r.t, light;
+	if (feature(useCache) && readCache(y, r.normal, light)) return r.albedo * light;
+	float nl = max(dot(r.normal, mainLightDirection(sunDir)), 0.0);
+	if (nl > 0.0 && occluded(y + r.normal * rayOffset, mainLightDirection(sunDir), frame.limits.x)) nl = 0.0;
+	return r.albedo * (nl * mainLightColor(sunDir) + 0.5 * skyColor(r.normal, sunDir));
+}
+
+void main() {
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 size = frameSize();
+	if (pixel.x >= size.x || pixel.y >= size.y) return;
+	uint number = frame.misc.x;
+	seedRandom(pixel, number, 0u);
+
+	vec3 sunDir = normalize(frame.sun.xyz);
+	vec3 dir = rayDirection(vec2(pixel) + 0.5 - frame.jitter.xy);
+	float distance = imageLoad(distanceImage[0], pixel).r;
+	vec4 albedo = imageLoad(albedoImage, pixel);
+	vec3 added = vec3(0.0), light = vec3(0.0);
+	Reservoir kept = Reservoir(noLight, 0u, 0.0, 0.0);
+
+	if (distance < -1e5) {
+		added = skyView(dir, sunDir, frame.sun.w);
+		// the sky moves when the camera turns
+		float z = dot(dir, frame.prevForward.xyz);
+		vec2 before = vec2(dot(dir, frame.prevRight.xyz) / (z * frame.prevForward.w * frame.prevRight.w), -dot(dir, frame.prevUp.xyz) / (z * frame.prevForward.w));
+		vec2 now = (vec2(pixel) + 0.5 - frame.jitter.xy) / vec2(size) * 2.0 - 1.0;
+		vec2 motion = (before - now) * 0.5;
+		if (all(lessThan(abs(motion) * vec2(size), vec2(0.02)))) motion = vec2(0.0);
+		imageStore(motionImage, pixel, vec4(motion, z > 0.01 ? 1.0 : -1.0, 0.0));
+	} else if (distance < 0.0) {
+		added = albedo.rgb * 9.0;
+	} else {
+		vec3 x = positionOf(pixel, distance);
+		vec3 n = unpackNormal(imageLoad(normalImage[0], pixel).rg);
+		float sunlit = sunLight(pixel, number, x, n, light);
+		Reservoir own = firstChoice(pixel, number, x, n);
+		kept = feature(useTemporalReuse | useSpatialReuse) ? reuse(pixel, x, n, own) : own;
+		vec3 lamp = lampLight(x, n, kept);
+		if (luminance(lamp) > 0.0 && lampVisible(x, n, lightPoint(lights[kept.light], kept.point))) light += limited(lamp);
+
+		// The normal map goes into the albedo, which is not blurred: how much more or less light the bent normal
+		// gets than the flat one
+		vec3 lightDir = mainLightDirection(sunDir), lightColor = mainLightColor(sunDir);
+		vec3 b = unpackNormal(imageLoad(bumpedImage, pixel).rg);
+		float flatLight = luminance(sunlit * max(dot(n, lightDir), 0.0) * lightColor + 0.5 * skyColor(n, sunDir));
+		float bentLight = luminance(sunlit * max(dot(b, lightDir), 0.0) * lightColor + 0.5 * skyColor(b, sunDir));
+		bentLight *= 1.0 + 0.4 * dot(b - n, vec3(0.45, 0.7, 0.3));
+		albedo.rgb *= clamp((bentLight + 0.02) / (flatLight + 0.02), 0.55, 1.5);
+	}
+
+	// water in front of it: a part is mirrored, the rest loses its red and green light on the way
+	float water = imageLoad(waterImage, pixel).r;
+	if (water > 0.0) {
+		vec3 n;
+		float t = unpackWater(water, dir, n);
+		float reflectance = 0.02 + 0.98 * pow(1.0 - clamp(-dot(dir, n), 0.0, 1.0), 5.0);
+		float way = distance < -1e5 ? 40.0 : abs(distance) - t;
+		vec3 through = (1.0 - reflectance) * vec3(0.55, 0.75, 0.85) * exp(-way * vec3(0.22, 0.09, 0.06));
+		added = added * through + reflectance * reflection(frame.pos.xyz + dir * t + n * rayOffset, reflect(dir, n));
+		albedo.rgb *= through;
+	}
+	imageStore(albedoImage, pixel, albedo);
+	imageStore(addedImage, pixel, uvec4(packColor(added)));
+	imageStore(noisyDirect[0], pixel, uvec4(packColor(light)));
+	if (feature(useTemporalReuse | useSpatialReuse)) {
+		reservoirsNow[pixel.y * size.x + pixel.x] = uvec4(kept.light, kept.point, floatBitsToUint(kept.weight), floatBitsToUint(kept.confidence));
+	}
+}

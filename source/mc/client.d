@@ -4,6 +4,7 @@ module mc.client;
 //   MC_HOST (default localhost), MC_PORT (default 25565), MC_NAME (default player),
 //   MC_RENDERER = raster | pathtrace (default raster), MC_NO_RT=1 (never use ray tracing), MC_VALIDATION=1,
 //   MC_DISTANCE (render distance in chunks, 2 to 16, default 6, /distance changes it while playing),
+//   MC_TIME (seconds, stops the sun there),
 //   MC_TEXTURES = 8 | 16 | 128 (texels per block, default 16, /textures and T change it while playing)
 // Controls: WASD move, mouse look, space jump (fly up), shift fly down, F toggle flying, left click break,
 //   right click place (or use a lever or door, with shift place against it), middle click pick block,
@@ -33,6 +34,7 @@ import mc.gunplay;
 import mc.mesh;
 import mc.vmath;
 import mc.render_thread;
+import mc.lights : Light;
 import mc.perf;
 import mc.hud;
 import mc.light;
@@ -40,6 +42,7 @@ import mc.chat;
 import mc.commands;
 import font;
 import mc.config;
+import core.stdc.stdlib : atof;
 import mc.redstone : isLever;
 import core.stdc.math : sinf, cosf, floorf, fabsf, tanf, sqrtf, expf;
 import core.stdc.stdio : snprintf;
@@ -145,14 +148,17 @@ struct App {
 	float actionCooldown = 0;
 	float sendTimer = 0;
 	bool resetHistory;
-	float changeTimer = 0;
+	char[200] captureFile = 0; // where the next picture is saved
+	float stoppedTime = -1; // MC_TIME
 	float titleTimer = 0;
 	uint frames;
 	VertexBuilder meshBuilder;
 	VertexBuilder waterBuilder;
 	LightEngine lightEngine;
 	VertexBuilder playerBuilder;
-	uint maxHistory = 64; // of the path tracer
+	List!Light lamps; // of the chunk that is meshed
+	MeshHandle[256] itemModels;
+	MeshHandle cartModel;
 	VertexBuilder heldBuilder;
 	Particles particles;
 	GunPlay guns;
@@ -221,6 +227,8 @@ struct App {
 			settings.pathTracing = false;
 		}
 		writeln(settings.pathTracing ? "renderer: path tracing" : "renderer: rasterizer", rtSupported ? " (ray tracing available, press R to switch)" : "");
+		auto clock = envString("MC_TIME", "");
+		if (clock.length > 0) stoppedTime = cast(float) atof(clock.ptr);
 		auto measurements = envString("MC_PERF", "");
 		if (measurements.length > 0) recordPerf(measurements);
 		glfwSetCharCallback(window.window, &charCallback);
@@ -320,7 +328,6 @@ struct App {
 			spent[CpuPart.game] += watch.lap();
 			updateMeshes();
 			spent[CpuPart.meshing] += watch.lap();
-			updateHistory(dt);
 			sinceFrame += dt;
 			// a frame that still waits is replaced when it is old
 			if (render.wantsFrame() || sinceFrame > 0.008f) draw(watch);
@@ -424,13 +431,65 @@ struct App {
 				else recordPerf(cmd.count > 0 ? cmd.args[0] : "perf.csv");
 				return;
 			}
+			if (cmd.name == "capture") {
+				if (cmd.count != 1 || cmd.args[0].length >= captureFile.length) {
+					note("usage: /capture <file.pfm>, saves the scene with its full brightness");
+					return;
+				}
+				captureFile = 0;
+				captureFile[0 .. cmd.args[0].length] = cmd.args[0];
+				return;
+			}
+			if (cmd.name == "reference") {
+				setReference(cmd);
+				return;
+			}
+			if (cmd.name == "tracing") {
+				switchFeature(cmd.count > 0 ? cmd.args[0] : null);
+				return;
+			}
 			if (cmd.name == "clear") {
 				net.chat.clear();
 				return;
 			}
-			if (cmd.name == "help") note("/fly  /aa  /scale <25-100>  /distance <2-16>  /textures <8|16|128>  /renderer raster|pathtrace  /perf [file]  /clear");
+			if (cmd.name == "help") note("/fly  /aa  /scale <25-100>  /distance <2-16>  /textures <8|16|128>  /renderer raster|pathtrace  /perf [file]  /tracing  /reference  /capture  /clear");
 		}
 		net.sendChat(line);
+	}
+
+	// /reference <samples> [bounces] [file.pfm] [chance]: averages that many paths per pixel, without a cache or filters
+	void setReference(ref const Command cmd) {
+		Reference r;
+		float samples = 0, bounces = r.bounces;
+		bool ok = cmd.count == 0 || (parseNumber(cmd.args[0], samples) && samples >= 0 && samples < 1e7f);
+		if (cmd.count > 1 && !(parseNumber(cmd.args[1], bounces) && bounces >= 0 && bounces <= 32)) ok = false;
+		if (cmd.count > 2 && cmd.args[2].length >= r.file.length) ok = false;
+		if (!ok) {
+			note("usage: /reference <paths per pixel> [bounces] [file.pfm] [chance], /reference: back to normal");
+			return;
+		}
+		r.samples = cast(uint) samples;
+		r.bounces = cast(uint) bounces;
+		if (cmd.count > 2) r.file[0 .. cmd.args[2].length] = cmd.args[2];
+		r.byChance = cmd.count > 3 && cmd.args[3] == "chance";
+		settings.reference = r;
+		if (r.samples > 0 && !settings.pathTracing) note("only for the path tracer");
+		resetHistory = true;
+	}
+
+	// /tracing <name>: turns a part of the path tracer on or off
+	void switchFeature(const(char)[] name) {
+		static immutable string[7] names = ["lamps", "temporal", "spatial", "cache", "changes", "bluenoise", "variance"];
+		char[200] text = 0;
+		int n = snprintf(text.ptr, text.length, "/tracing <part>:");
+		foreach (i, known; names) {
+			if (name == known) {
+				settings.features ^= 1 << i;
+				resetHistory = true;
+			}
+			n += snprintf(text.ptr + n, text.length - n, " %s %s ", known.ptr, (settings.features >> i & 1) ? "on".ptr : "off".ptr);
+		}
+		note(text[0 .. n]);
 	}
 
 	// the server sends what is missing, meshes that are too far are dropped in updateMeshes()
@@ -1008,22 +1067,39 @@ struct App {
 			}
 			if (c.meshDirty && budget > 0) {
 				budget--;
-				meshChunk(net.world, c, lightEngine, meshBuilder, waterBuilder);
+				meshChunk(net.world, c, lightEngine, meshBuilder, waterBuilder, lamps);
 				dropMeshes(c);
-				c.mesh = cast(void*) cast(size_t) render.createMesh(meshBuilder.slice());
+				c.mesh = cast(void*) cast(size_t) render.createChunk(meshBuilder.slice(), lamps.slice(), c.cx, c.cz);
 				c.waterMesh = cast(void*) cast(size_t) render.createMesh(waterBuilder.slice());
 				c.meshDirty = false;
-				net.worldChanged = true;
 			}
 		}
 	}
 
-	// the path tracer averages frames, keep the history short where lighting changes quickly
-	void updateHistory(float dt) {
-		if (net.worldChanged) changeTimer = 0.4f;
-		net.worldChanged = false;
-		if (changeTimer > 0) changeTimer -= dt;
-		maxHistory = changeTimer > 0 ? 6 : net.players.length > 0 || net.entityCount > 0 || particles.count > 0 ? 16 : 64;
+	// Makes the mesh when it is needed for the first time, null: does not exist
+	MeshHandle modelOf(ubyte kind, uint look) {
+		MeshHandle* m = kind == EntityKind.minecart ? &cartModel : &itemModels[look & 255];
+		if (*m == 0) {
+			meshBuilder.clear();
+			meshEntity(meshBuilder, kind, look, 0, 0, 0, 0, 0, 0, 0, 15, 0);
+			*m = render.createMesh(meshBuilder.slice());
+		}
+		return *m;
+	}
+
+	// the same as meshEntity, but the vertices stay on the gpu
+	void addModel(ref Frame frame, ref const RemoteEntity e, float y, float yaw, float pitch, int sky, int glow) {
+		Model m;
+		m.mesh = modelOf(e.kind, e.look);
+		if (m.mesh == 0) return;
+		m.id = movingId(MovingKind.entity, e.id);
+		float s = sinf(yaw), c = cosf(yaw), sp = sinf(pitch), cp = cosf(pitch);
+		m.place[0] = [c, s * sp, s * cp, e.x];
+		m.place[1] = [0, cp, -sp, y];
+		m.place[2] = [-s, c * sp, c * cp, e.z];
+		m.light = (sky * 65535 / 15) | (glow * 65535 / 15) << 16;
+		m.hurt = e.hurt > 0;
+		frame.models.add(m);
 	}
 
 	// describes what is visible and gives it to the render thread
@@ -1041,7 +1117,7 @@ struct App {
 		frame.height = h;
 		frame.settings = settings;
 		Camera camera = eyeCamera();
-		// view frustum (the path tracer needs everything around the camera for shadows and bounces)
+		// view frustum
 		float aspect = cast(float) w / cast(float) h;
 		float tanV = tanf(camera.fov * 0.5f), tanH = tanV * aspect;
 		Vec3[4] planes;
@@ -1051,33 +1127,41 @@ struct App {
 		planes[3] = normalize(add(mul(camera.up, -1), mul(camera.forward, tanV)));
 		frame.opaque.clear();
 		frame.water.clear();
-		frame.shadows.clear();
+		frame.around.clear();
+		frame.ranges.clear();
+		frame.models.clear();
 		frame.fogEnd = renderDistance * chunkSize + 4.0f; // hides where the world ends
-		foreach (c; net.world.table) {
-			if (c is null || (c.mesh is null && c.waterMesh is null)) continue;
-			int dx = c.cx - pcx, dz = c.cz - pcz;
-			if (dx < -renderDistance - 1 || dx > renderDistance + 1 || dz < -renderDistance - 1 || dz > renderDistance + 1) continue;
-			if (!settings.pathTracing) {
-				if (c.mesh !is null) frame.shadows.add(handleOf(c.mesh));
-				// bounding sphere of the chunk
-				Vec3 center = Vec3(c.cx * chunkSize + chunkSize * 0.5f, chunkHeight * 0.5f, c.cz * chunkSize + chunkSize * 0.5f);
-				bool visible = true;
-				foreach (pl; planes) {
-					if (dot(pl, sub(center, camera.pos)) < -36.0f) {
-						visible = false;
-						break;
+		// from near to far, so that most of what is hidden does not have to be shaded
+		int size = renderDistance + 1;
+		foreach (ring; 0 .. size + 1) {
+			foreach (dz; -ring .. ring + 1) {
+				bool side = dz == -ring || dz == ring;
+				for (int dx = -ring; dx <= ring; dx += side || ring == 0 ? 1 : 2 * ring) {
+					Chunk* c = net.world.find(pcx + dx, pcz + dz);
+					if (c is null || (c.mesh is null && c.waterMesh is null)) continue;
+					if (c.mesh !is null) frame.around.add(handleOf(c.mesh));
+					// bounding sphere of the chunk
+					Vec3 center = Vec3(c.cx * chunkSize + chunkSize * 0.5f, chunkHeight * 0.5f, c.cz * chunkSize + chunkSize * 0.5f);
+					bool visible = true;
+					foreach (pl; planes) {
+						if (dot(pl, sub(center, camera.pos)) < -36.0f) {
+							visible = false;
+							break;
+						}
 					}
+					if (!visible) continue;
+					if (c.mesh !is null) frame.opaque.add(handleOf(c.mesh));
+					if (c.waterMesh !is null) frame.water.add(handleOf(c.waterMesh));
 				}
-				if (!visible) continue;
 			}
-			if (c.mesh !is null) frame.opaque.add(handleOf(c.mesh));
-			if (c.waterMesh !is null) frame.water.add(handleOf(c.waterMesh));
 		}
 		playerBuilder.clear();
 		foreach (ref p; net.players) {
 			int sky, glow;
 			lightAt(p.x, p.y + 1, p.z, sky, glow);
+			size_t first = playerBuilder.length;
 			meshPlayer(playerBuilder, p.x, p.y, p.z, p.yaw, p.id, sky, glow, sitsInCart(p), p.item, p.pitch, guns.flashes(p.id));
+			frame.ranges.add(MovingRange(movingId(MovingKind.player, p.id), cast(uint) first, cast(uint) (playerBuilder.length - first)));
 		}
 		// entities within the render distance
 		float range = renderDistance * chunkSize;
@@ -1088,14 +1172,18 @@ struct App {
 			int sky, glow;
 			lightAt(e.x, e.y + 1, e.z, sky, glow);
 			if (e.kind == EntityKind.item) {
-				// floats and turns, only close by because of the many triangles
+				// floats and turns, only close by
 				if (ex * ex + ez * ez > 32 * 32) continue;
-				meshEntity(playerBuilder, e.kind, e.look, e.x, e.y + 0.08f + 0.05f * sinf(e.age * 2.5f), e.z, e.age * 1.5f, 0, 0, 0, sky, glow);
+				addModel(*frame, *e, e.y + 0.08f + 0.05f * sinf(e.age * 2.5f), e.age * 1.5f, 0, sky, glow);
+			} else if (e.kind == EntityKind.minecart) {
+				addModel(*frame, *e, e.y, e.yaw, e.pitch, sky, glow);
 			} else {
+				size_t first = playerBuilder.length;
 				meshEntity(playerBuilder, e.kind, e.look, e.x, e.y, e.z, e.yaw, e.pitch, e.phase, e.swing, sky, glow, e.hurt > 0);
+				frame.ranges.add(MovingRange(movingId(MovingKind.entity, e.id), cast(uint) first, cast(uint) (playerBuilder.length - first)));
 			}
 		}
-		particles.build(playerBuilder, (float x, float y, float z, ref int sky, ref int glow) => lightAt(x, y, z, sky, glow));
+		particles.build(playerBuilder, frame.ranges, (float x, float y, float z, ref int sky, ref int glow) => lightAt(x, y, z, sky, glow));
 		guns.buildTracers(playerBuilder);
 		int heldSky, heldGlow;
 		lightAt(camera.pos.x, camera.pos.y, camera.pos.z, heldSky, heldGlow);
@@ -1103,9 +1191,11 @@ struct App {
 		frame.held.set(heldBuilder.slice());
 		frame.creatures.set(playerBuilder.slice());
 		frame.camera = camera;
-		frame.sun = sunDirection(net.time, dayLength);
-		frame.time = net.time;
-		frame.maxHistory = maxHistory;
+		float time = stoppedTime >= 0 ? stoppedTime : net.time;
+		frame.sun = sunDirection(time, dayLength);
+		frame.time = time;
+		frame.capture = captureFile;
+		captureFile = 0;
 		frame.resetHistory = resetHistory;
 		resetHistory = false;
 		updateHud(w, h, camera);

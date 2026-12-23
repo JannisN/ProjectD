@@ -4,7 +4,7 @@ Multiplayer block game written for the project's own D runtime (`object.d`, no G
 
 Documentation of the algorithms:
 [path tracer and post-processing](documentation/pathtracing.md),
-[ideas to improve the path tracer](documentation/pathtracing-improvements.md) (not implemented),
+[how the path tracer was improved, with measurements](documentation/pathtracing-improvements.md),
 [textures](documentation/textures.md),
 [network protocol](documentation/protocol.md),
 [measuring the performance](documentation/performance.md).
@@ -28,7 +28,10 @@ Documentation of the algorithms:
 | `entity.d`, `entities.d` | the kinds of entities, and how the server spawns and moves them |
 | `models.d` | box models of the blocks that are not full cubes (redstone parts, pistons, doors, tnt) |
 | `mesh.d`, `vmath.d` | chunk mesher (also feeds the ray tracing acceleration structures), camera/matrix math |
-| `renderer.d` | Vulkan renderer: rasterizer and hardware path tracer (ray queries) with a denoiser (temporal reprojection + a-trous filter, see `shaders/common.glsl`) |
+| `renderer.d`, `gpu_data.d` | Vulkan renderer: rasterizer and hardware path tracer (ray queries, light grid, radiance cache, denoiser, see `shaders/common.glsl`); what it shares with the shaders |
+| `lights.d` | list and grid of everything that glows, for the path tracer |
+| `blue_noise.d` | makes `textures/blue_noise.bin` (`textures/build.sh`) |
+| `capture.d`, `compare_images.d` | saving pictures with their full brightness, and a program that measures the error between two of them |
 | `render_thread.d`, `threads.d` | runs the renderer in its own thread and hands frames and meshes over to it; threads for posix and windows |
 | `perf.d` | measures the parts of a frame |
 | `textures/`, `textures.d`, `texture_images.d`, `texture_generator.d` | the texture images, how they are arranged, how they are loaded, and the program that has drawn them (`textures/build.sh`) |
@@ -48,7 +51,7 @@ Documentation of the algorithms:
     MC_RENDERER=pathtrace bin/client       # start with the path tracer
 
 The custom runtime does not pass command line arguments, so everything is configured with environment variables:
-`MC_HOST`, `MC_PORT`, `MC_NAME`, `MC_SEED`, `MC_WORLD` (server; save file, default `world.mcw`, `none` disables saving; minecarts and survival players are in a second file with `.state` at the end), `MC_GAMEMODE=creative|survival` (server; mode of new players, default creative), `MC_TEXTURES=8|16|128` (client; default 16), `MC_RENDERER=raster|pathtrace`, `MC_SCALE` (render resolution in percent, default 100), `MC_NO_RT=1`, `MC_VALIDATION=1`, `MC_PERF=<file.csv>` (writes the times of every frame).
+`MC_HOST`, `MC_PORT`, `MC_NAME`, `MC_SEED`, `MC_WORLD` (server; save file, default `world.mcw`, `none` disables saving; minecarts and survival players are in a second file with `.state` at the end), `MC_GAMEMODE=creative|survival` (server; mode of new players, default creative), `MC_TEXTURES=8|16|128` (client; default 16), `MC_RENDERER=raster|pathtrace`, `MC_SCALE` (render resolution in percent, default 100), `MC_NO_RT=1`, `MC_VALIDATION=1`, `MC_TIME=<seconds>` (stops the sun at this time), `MC_PERF=<file.csv>` (writes the times of every frame).
 
 Controls: WASD, mouse, space (jump / fly up), shift (fly down), ctrl (sprint), F fly, left/right click break/place (left click on a creature hits it, right click also uses levers, doors and minecarts and eats; with shift it places against levers and doors), shift gets out of a minecart, Q drop (survival mode, with ctrl the whole stack), middle click pick block, 1-9 / mouse wheel choose in the hotbar, E inventory, enter to chat, / to type a command, T textures, V anti aliasing on/off, G render scale 100/75/50 %, R switch renderer (reloads while a gun is in the hand in the survival mode, then use `/renderer`), F3 performance,
 with a gun left click shoots and right click aims, Esc release mouse (twice: quit).
@@ -72,6 +75,9 @@ Enter opens the chat, `/` starts a command. Up / down recall what you typed befo
 | `/summon <human\|sheep\|pig\|chicken\|zombie\|minecart>` | in front of you |
 | `/textures <8\|16\|128>` | texels per block |
 | `/perf [file]` | writes the times of every frame into a table (default `perf.csv`), again to stop |
+| `/tracing [part]` | turns parts of the path tracer on and off to compare: `lamps`, `temporal`, `spatial`, `cache`, `changes`, `bluenoise`, `variance` |
+| `/reference <paths per pixel> [bounces] [file.pfm]` | the exact picture, averaged while the camera stands still. `/reference` alone goes back |
+| `/capture <file.pfm>` | saves the picture with its full brightness |
 | `/fly`, `/aa`, `/scale <25-100>`, `/renderer raster\|pathtrace`, `/clear` | settings of your client |
 
 There are no permissions: every connected player can use every command. Start the server with `MC_COMMANDS=0` to turn off the ones that change the world or move players.
@@ -85,10 +91,11 @@ There are no permissions: every connected player can use every command. Start th
 - Day/night cycle (20 minutes per day, synchronized by the server): moving sun, moon light, sky colors in both renderers.
 - Emissive lamp blocks (light up the surroundings in the path tracer).
 - The server saves every block edit to the world file and replays it on start (the seed is stored in the file).
-- Path tracer denoising: the lighting is separated from the albedo, accumulated over frames with reprojection (history is shortened when blocks change or players are around) and filtered with an edge-stopping a-trous filter.
-- Temporal anti aliasing and upscaling (`shaders/taa.comp`) for both renderers: jittered projection in the rasterizer, reprojection with the depth of the scene, variance clipping against ghosting. With a render scale below 100 % it is also the upscaler, which makes the path tracer a lot faster.
+- Path tracer: about four rays per pixel. The first hit is rasterized, one ray each goes to the sun and to a lamp that is chosen among all lamps nearby, and one collects the light that has bounced, which it reads from a cache on the faces of the blocks that contains all further bounces.
+- Path tracer denoising: direct and indirect light are separated from the albedo, accumulated over frames with motion vectors (also for animals and other moving things; the history is shortened only where the light really changes) and filtered with an edge-stopping a-trous filter.
+- Temporal anti aliasing and upscaling (`shaders/taa.comp`) for both renderers: jittered projection, reprojection with motion vectors (path tracer) or the depth of the scene (rasterizer), variance clipping against ghosting. With a render scale below 100 % it is also the upscaler, which makes the path tracer a lot faster.
 - Baked ambient occlusion in the rasterizer. The path tracer computes occlusion itself.
-- Performance: view frustum culling (rasterizer), acceleration structures are built lazily and in one batch per frame instead of one blocking submit per chunk.
+- Performance: view frustum culling, chunks are drawn from near to far, the next frame is prepared while the gpu still draws the last one, acceleration structures are built lazily and in one batch per frame instead of one blocking submit per chunk.
 - Custom block models (`models.d`): every redstone part has its own shape. Wires connect to their neighbours, the lever handle tilts, the inverter is a torch on a plate. You aim at the shape, not the whole voxel, and can walk through wires, levers and inverters.
 - Textures and normal maps: images in `textures/`, used by both renderers. There are three sets: 8 x 8 texels per block (plain grain), 16 x 16 (pixel art, default) and 128 x 128 (detailed). The normal map always has the same size as the colors. T, `/textures` and `MC_TEXTURES` choose one. See [documentation/textures.md](documentation/textures.md).
 - Entities: humans, sheep, pigs and chickens appear around the players and walk about. Animals mostly live on grass and snow. They jump up steps, avoid water and drops, flee when you hit them, and explosions throw them around. The server simulates them and the clients animate them. `/summon` creates one in front of you; start the server with `MC_ENTITIES=<n>` to change how many there can be (default 48, 0 turns them off). Creatures are not saved. In creative mode a hit takes 5 health, so a chicken (4) dies at once.

@@ -1,6 +1,7 @@
-# Improving the path tracer: findings and a proposal
+# Improving the path tracer: findings, proposal and results
 
-**Status: nothing of this is implemented.** How it works today is described in [pathtracing.md](pathtracing.md).
+**Status: implemented, except for ReSTIR GI (3.4) and FSR.** How it works now is described in [pathtracing.md](pathtracing.md). Section 0 has the measurements and what was done differently. The sections after it are the original
+proposal; "today" in them means the path tracer before the change.
 
 **Short version.** The largest problem is not the denoiser but the samples: lamps are only found by chance, and every pixel
 traces up to 9 rays for one noisy value. The proposal, in this order:
@@ -14,7 +15,75 @@ traces up to 9 rays for one noisy value. The proposal, in this order:
 Everything is plain Vulkan compute with ray queries. It runs on AMD, and none of it depends on a vendor's library.
 
 > The numbers of rays and bytes below are counted from the code. The effects on quality and speed are **estimates or results from
-> papers with other scenes and hardware**; nothing was measured in this project. That is why step 0 comes first.
+> papers with other scenes and hardware**. What was measured afterwards is in section 0.
+
+## 0. Results
+
+> Measured with Mesa's **software driver on a processor (12 threads), not on a graphics card**. The errors do not depend on that, the times do: on a graphics card the gain can be larger, smaller or absent. Measure there with F3 or `/perf`.
+
+### 0.1 Error
+
+relMSE (section 3.0) against a reference with 8 bounces, 320 x 180 pixels, anti aliasing off. *Still*: after 100 frames. *Flight*: the last of 60 frames in which the camera moves and turns, starting without history.
+In brackets the brightness, 1 is that of the reference.
+
+| place | still, before | still, now | flight, before | flight, now |
+|---|---|---|---|---|
+| meadow, noon | 0.538 (0.97) | **0.0110** (0.98) | 0.590 (0.97) | **0.096** (0.99) |
+| forest, sunset | 0.0156 (1.00) | **0.0022** (0.99) | 0.0126 (0.99) | **0.0018** (1.00) |
+| dungeon with lamps | 0.762 (1.00) | **0.0032** (0.99) | 0.267 (0.91) | **0.0049** (0.99) |
+| cave with a torch | 0.0178 (0.96) | **0.0009** (1.00) | 0.0049 (0.84) | **0.0009** (1.00) |
+| room with an open door | 0.0102 (0.83) | **0.0010** (0.96) | 0.0076 (0.81) | **0.0026** (0.95) |
+
+The meadow is a hard case at this resolution: its steps throw shadows that are one or two pixels thin. The old filter blurred them away even at rest. Its picture also lacks a piece of terrain at the edge of the
+world, which adds a part of its error.
+
+### 0.2 What each part contributes
+
+Error with one part switched off (`/tracing <part>`), divided by the error with everything on. Above 1: the part helps.
+
+| part | meadow | forest | dungeon | cave | room |
+|---|---|---|---|---|---|
+| `cache`, still | 2.5 | 4.8 | 12 | 1.1 | 8.8 |
+| `lamps`, still | | | 3.6 | 2.3 | 0.9 |
+| `lamps`, flight | | | 4.7 | 2.2 | 1.0 |
+| `variance`, still | 1.5 | 1.0 | 1.0 | 1.0 | 0.9 |
+| `variance`, flight | 1.7 | 1.2 | 0.9 | 1.0 | 1.4 |
+| `bluenoise`, still | 1.0 | 1.1 | 1.0 | 1.0 | 1.0 |
+| `bluenoise`, flight | 1.0 | 1.0 | 1.3 | 1.0 | 1.0 |
+| `changes`, still | | 0.8 | 1.0 | 1.0 | 1.0 |
+| reuse of the lamp choice (`temporal` + `spatial`) on, still | 1.0 | 0.9 | 1.2 | 1.1 | 1.0 |
+| the same, flight | 1.0 | 1.0 | 0.9 | 1.1 | 1.0 |
+
+(In the last two rows the number is the error *with* reuse divided by the error without: below 1 it helps.) Empty: not measured. `changes` cannot help in a world that does not change, it is there for section 0.3.
+
+Without the cache the room only has 62 % of its brightness and the dungeon 90 %: it brings the light of the later bounces.
+
+### 0.3 Speed
+
+| | before | now |
+|---|---|---|
+| rays per pixel (meadow, forest, room, dungeon, cave) | up to 9 | 1.5, 1.3, 2.3, 3.2, 3.5 |
+| frame time at 640 x 360, meadow | 163 ms | 156 ms |
+| the same, dungeon | 224 ms | 197 ms |
+| the same, room | 233 ms | 179 ms |
+| images of the filters, per pixel | 144 bytes | 120 bytes |
+
+**A torch is removed** in the cave: of the light on the floor 4 % is left in the first picture that was saved afterwards, 1.8 % after 5 more frames. Before it was 23 % and 8.5 %. (Up to a few frames can lie between the change and the first picture, in both cases.)
+
+### 0.4 Done differently
+
+- **ReSTIR GI was left out.** The proposal made it depend on the measurement, and with the cache there is little noise left in the indirect light that it could remove.
+- **Reuse of the lamp choice exists but is off**, see 0.2. It uses the balance heuristic instead of dividing by the sum of all $M$, so it is not biased.
+- **Memory** went down much less than proposed (120 instead of 68 bytes): direct and indirect light need a history, moments and filter images each.
+- **Direct light averages only 4 frames in motion** and is not fed back into its history. Otherwise thin shadows vanish. This was not in the proposal and mattered more than the blue noise.
+- The cache has $2^{18}$ entries (8 MiB) instead of $2^{20}$, averages 128 samples instead of 32 frames, and limits entries near changes to 6 samples.
+- Lamps are boxes with up to 6 visible sides instead of single faces, which also describes torches.
+
+### 0.5 Still open
+
+- Times on a real graphics card, and whether half resolution for the indirect light pays there.
+- Corners of closed rooms are a bit too bright, while such rooms as a whole are about 5 % too dark.
+- Thin shadows in motion are the largest error that is left (meadow, flight).
 
 ## 1. What is wrong today
 
@@ -281,6 +350,8 @@ can make its work harder.
 *Files: `temporal.comp`, `atrous.comp`, `taa.comp`, `composite.comp`, `client.d`.*
 
 ## 4. Order, and when to stop
+
+(What became of it: section 0.)
 
 | step | what should be better | done when |
 |---|---|---|

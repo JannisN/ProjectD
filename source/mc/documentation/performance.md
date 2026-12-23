@@ -25,8 +25,11 @@ at the average if that is slower. Single high bars are stutter, which averages h
 | shadow map | everything around the camera seen from the sun | rasterizer |
 | blocks, sky | the visible chunks, creatures and the sky | rasterizer |
 | water | | rasterizer |
-| accel. structures | trees of new chunks and creatures, and the one over all chunks | path tracer |
-| path tracing | all rays | path tracer |
+| accel. structures | trees of new chunks and creatures, and the one over everything | path tracer |
+| g-buffer | what every pixel sees, rasterized | path tracer |
+| radiance cache | paths of 1 in 25 pixels, and averaging the entries | path tracer |
+| direct light, indirect light | the rays of every pixel | path tracer |
+| changes | samples of the last frame that are calculated again | path tracer |
 | temporal, a-trous filter, composite | the denoiser, see [pathtracing.md](pathtracing.md) | path tracer |
 | anti aliasing, hud | | both |
 
@@ -42,7 +45,7 @@ at the average if that is slower. Single high bars are stutter, which averages h
 | | wait game | until the game thread has a new frame |
 | | upload | copying new chunks |
 | | record | telling the gpu what to do |
-| | wait gpu | until the frame is finished |
+| | wait gpu | until the last frame but one is finished, two may be on their way |
 | | present | |
 
 If the gpu is slow, the game thread makes several versions of a frame and only the last one is drawn. Its times are the sum of
@@ -57,10 +60,14 @@ the medians. Any spreadsheet opens the file.
 Turn `MC_VALIDATION` off, it costs a lot of time. A small window with a render scale of 100 % and a large one with 50 % show
 whether the resolution is the problem.
 
+To compare the **quality** of the path tracer: `MC_TIME=<seconds>` stops the sun, `/reference <paths per pixel> [bounces] <file.pfm>` calculates the exact
+picture of a place and saves it, `/capture <file.pfm>` saves the normal one, `/tracing <part>` turns parts on and off. `compare_images.d` (its first lines say how to build it) prints the error between them.
+Turn off the anti aliasing with `/aa` for that, it moves the picture by a part of a pixel.
+
 ## 3. How it works
 
 - **Gpu**: two timestamps (`vkCmdWriteTimestamp`) around each pass. They are taken at the end of the pipeline, so the time of a pass
-  begins when the one before has finished. The results are read after the frame, when they are there already, so nothing waits for them.
+  begins when the one before has finished. The results are read when the frame is finished, so nothing waits for them. The overlay therefore shows the passes of a frame that is up to two frames old.
   Devices without timestamps show only the times of the processor.
 - **Processor**: a clock that is read between the parts (`Stopwatch` in `perf.d`).
 - To measure another pass, add it to `GpuPass` and `gpuNames` in `perf.d` and put `beginPass` and `endPass` around it in

@@ -11,6 +11,8 @@ import mc.items;
 import mc.redstone : isRedstonePart;
 import mc.entity;
 import mc.light;
+import mc.lights : Light, makeLight;
+import mc.list;
 import mc.guns : isGun;
 import mc.gun_models : meshCarriedGun;
 import mc.vmath;
@@ -182,10 +184,12 @@ private void meshWater(ref World world, ref LightEngine light, int lx, int y, in
 	}
 }
 
-// out_ gets the opaque triangles, water the transparent ones. Also updates the light of the chunk
-void meshChunk(ref World world, Chunk* chunk, ref LightEngine light, ref VertexBuilder out_, ref VertexBuilder water) {
+// out_ gets the opaque triangles, water the transparent ones, lamps what glows (for the path tracer). Also updates the light
+// of the chunk
+void meshChunk(ref World world, Chunk* chunk, ref LightEngine light, ref VertexBuilder out_, ref VertexBuilder water, ref List!Light lamps) {
 	out_.clear();
 	water.clear();
+	lamps.clear();
 	light.compute(world, chunk);
 	int ox = chunk.cx * chunkSize;
 	int oz = chunk.cz * chunkSize;
@@ -200,7 +204,7 @@ void meshChunk(ref World world, Chunk* chunk, ref LightEngine light, ref VertexB
 					continue;
 				}
 				if (hasModel(b)) {
-					meshModel(world, light, b, wx, y, wz, x, z, out_);
+					meshModel(world, light, b, wx, y, wz, x, z, out_, lamps);
 					continue;
 				}
 				bool emissive = blockEmissive[b];
@@ -213,10 +217,12 @@ void meshChunk(ref World world, Chunk* chunk, ref LightEngine light, ref VertexB
 					g = -blockColors[b][1];
 					bl = -blockColors[b][2];
 				}
-				foreach (ref f; faces) {
+				uint open = 0; // faces that can be seen, only used for lamps
+				foreach (side, ref f; faces) {
 					int nx = wx + f.n[0], ny = y + f.n[1], nz = wz + f.n[2];
 					if (isOpaqueCube(world.getBlock(nx, ny, nz))) continue;
 					if (y == 0 && f.n[1] < 0) continue;
+					open |= 1 << side;
 					// corners p(su, sv) and their ambient occlusion
 					float[4] ao;
 					ushort[4] sky, glow;
@@ -270,6 +276,10 @@ void meshChunk(ref World world, Chunk* chunk, ref LightEngine light, ref VertexB
 						out_.push(Vertex(p[i].x, p[i].y, p[i].z, r, g, bl, ao[i], sky[i], glow[i]));
 					}
 				}
+				if (emissive) {
+					Light l;
+					if (makeLight(l, Vec3(wx, y, wz), [0, 0, 0], [16, 16, 16], [-r, -g, -bl], open)) lamps.add(l);
+				}
 			}
 		}
 	}
@@ -297,7 +307,7 @@ private static immutable int[4][6] boxFaces = [
 	[1, 5, 7, 3], [4, 0, 2, 6], [2, 3, 7, 6], [0, 4, 5, 1], [4, 6, 7, 5], [0, 1, 3, 2],
 ];
 
-private void meshModel(ref World world, ref LightEngine light, ubyte block, int x, int y, int z, int lx, int lz, ref VertexBuilder out_) {
+private void meshModel(ref World world, ref LightEngine light, ubyte block, int x, int y, int z, int lx, int lz, ref VertexBuilder out_, ref List!Light lamps) {
 	ModelBox[maxModelBoxes] boxes;
 	int count = blockModel(block, connectionsOf(world, block, x, y, z), boxes);
 	float v = variation(x, y, z);
@@ -306,6 +316,7 @@ private void meshModel(ref World world, ref LightEngine light, ubyte block, int 
 		// emissive parts are marked with negative colors
 		float k = box.emissive ? -1.0f : v;
 		float r = box.color[0] * k, g = box.color[1] * k, b = box.color[2] * k;
+		uint open = 0;
 		foreach (f; 0 .. 6) {
 			// faces on the border of the voxel are invisible if a full block is next to them
 			int axis = f / 2;
@@ -315,6 +326,7 @@ private void meshModel(ref World world, ref LightEngine light, ubyte block, int 
 				n[axis] += positive ? 1 : -1;
 				if (isOpaqueCube(world.getBlock(n[0], n[1], n[2]))) continue;
 			}
+			open |= 1 << f;
 			Vec3[4] p;
 			foreach (i; 0 .. 4) {
 				float[3] c = box.corner(boxFaces[f][i]);
@@ -333,6 +345,9 @@ private void meshModel(ref World world, ref LightEngine light, ubyte block, int 
 				out_.data[i].blockLight = lightValue(glow, 1);
 			}
 		}
+		// (what is turned is only found by chance)
+		Light l;
+		if (box.emissive && !box.rotated() && makeLight(l, Vec3(x, y, z), box.lo, box.hi, box.color, open)) lamps.add(l);
 	}
 }
 

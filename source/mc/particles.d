@@ -5,6 +5,8 @@ module mc.particles;
 
 import mc.world;
 import mc.mesh;
+import mc.list;
+import mc.render_thread : MovingRange, MovingKind, movingId;
 import mc.vmath;
 import mc.models : hasCollision;
 import core.stdc.math : floorf;
@@ -19,12 +21,14 @@ private struct Particle {
 	float weight = 1; // part of the gravity
 	bool glows;
 	Material material;
+	uint number; // to find it again in the next frame
 }
 
 struct Particles {
 	Particle[maxParticles] items;
 	int count;
 	uint state = 0x9e3779b9;
+	private uint created;
 
 	// 0 .. 1
 	private float random() {
@@ -35,7 +39,9 @@ struct Particles {
 	}
 
 	private void add(Particle p) {
-		if (count < maxParticles) items[count++] = p;
+		if (count == maxParticles) return;
+		p.number = created++;
+		items[count++] = p;
 	}
 
 	// the pieces of a block
@@ -129,7 +135,7 @@ struct Particles {
 	}
 
 	// light(x, y, z, sky, glow) gives the light at a place
-	void build(Light)(ref VertexBuilder out_, scope Light light) {
+	void build(Light)(ref VertexBuilder out_, ref List!MovingRange ranges, scope Light light) {
 		foreach (ref p; items[0 .. count]) {
 			int sky, glow;
 			light(p.pos.x, p.pos.y, p.pos.z, sky, glow);
@@ -144,6 +150,7 @@ struct Particles {
 				out_.data[i].sky = cast(ushort) (sky * 65535 / 15);
 				out_.data[i].blockLight = cast(ushort) (glow * 65535 / 15);
 			}
+			ranges.add(MovingRange(movingId(MovingKind.particle, p.number), cast(uint) start, cast(uint) (out_.length - start)));
 		}
 	}
 }

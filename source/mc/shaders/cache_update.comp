@@ -1,0 +1,85 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+
+// Keeps the radiance cache up to date: one pixel of 5 x 5 follows a path with up to four hits. What arrives at each of
+// them, from there on, is added to the entry of that face. The end of the path is read from the cache itself, so in every
+// frame the light gets one bounce further
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "common.glsl"
+#include "random.glsl"
+#include "trace.glsl"
+#include "lights.glsl"
+
+#define CACHE_ACCESS
+#include "cache.glsl"
+#include "paths.glsl"
+
+// finds or makes the entry of a face
+uint claimEntry(vec3 x, vec3 n) {
+	float size = cellSizeAt(x);
+	uint at = findEntry(x, n, size);
+	if (at != cacheNone) return at;
+	CacheKey k = cacheKey(x, n, size);
+	for (uint i = 0u; i < cacheTries; i++) {
+		at = (k.slot + i) & (cacheSize - 1u);
+		uint old = atomicCompSwap(cache[at].check, 0u, k.check);
+		if (old == 0u || old == k.check) return at;
+	}
+	return cacheNone;
+}
+
+void add(uint at, vec3 light) {
+	if (at == cacheNone) return;
+	uvec3 v = uvec3(limited(light) * 4096.0 + 0.5);
+	atomicAdd(cache[at].sum[0], v.r);
+	atomicAdd(cache[at].sum[1], v.g);
+	atomicAdd(cache[at].sum[2], v.b);
+	atomicAdd(cache[at].sum[3], 1u);
+	cache[at].used = frame.misc.x;
+}
+
+const int maxHits = 4;
+
+void main() {
+	uint number = frame.misc.x;
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy) * 5 + ivec2(number * 7u % 25u % 5u, number * 7u % 25u / 5u);
+	ivec2 size = frameSize();
+	if (pixel.x >= size.x || pixel.y >= size.y) return;
+	float distance = imageLoad(distanceImage[0], pixel).r;
+	if (distance < 0.0) return;
+	seedRandom(pixel, number, 2u);
+
+	vec3 x = positionOf(pixel, distance), n = unpackNormal(imageLoad(normalImage[0], pixel).rg);
+	bool moving = (flagsOf(pixel) & flagMoving) != 0u;
+	uint entry[maxHits];
+	vec3 direct[maxHits], albedo[maxHits]; // albedo: of the hit after this one
+	vec3 end = vec3(0.0); // light that arrives at the last hit from further away
+	int last = 0;
+	for (int i = 0; ; i++) {
+		last = i;
+		entry[i] = moving ? cacheNone : claimEntry(x, n);
+		direct[i] = oneLight(x, n);
+		albedo[i] = vec3(1.0);
+		vec3 from = x + n * rayOffset, dir = cosineSample(n, vec2(nextFloat(), nextFloat()));
+		Hit h = trace(from, dir);
+		vec3 y = from + dir * h.t;
+		if (!h.hit || h.emissive || i == maxHits - 1) {
+			end = lightFrom(x, dir, h, y);
+			break;
+		}
+		albedo[i] = min(h.albedo, vec3(0.9));
+		x = y;
+		n = h.normal;
+		moving = h.moving;
+	}
+	// back along the path
+	for (int i = last; i >= 0; i--) {
+		end = direct[i] + albedo[i] * end;
+		add(entry[i], end);
+	}
+}

@@ -321,13 +321,15 @@ QueueCreateInfo createQueue(uint familyIndex, uint count) {
 	return QueueCreateInfo(familyIndex, count);
 }
 
-VkSubmitInfo submitInfo(VkCommandBuffer[] cmdBuffers, VkSemaphore[] waitSemaphores, VkSemaphore[] signalSemaphores, VkPipelineStageFlags dstStageMask) {
+// The result points to the arrays, they have to exist until it was submitted. dstStageMasks: one for each of waitSemaphores
+VkSubmitInfo submitInfo(VkCommandBuffer[] cmdBuffers, VkSemaphore[] waitSemaphores, VkSemaphore[] signalSemaphores, VkPipelineStageFlags[] dstStageMasks) {
+	assert(dstStageMasks.length == waitSemaphores.length);
 	VkSubmitInfo info;
 	info.sType = VkStructureType.VK_STRUCTURE_TYPE_SUBMIT_INFO;
 	info.pNext = null;
 	info.waitSemaphoreCount = cast(uint) waitSemaphores.length;
 	info.pWaitSemaphores = waitSemaphores.ptr;
-	info.pWaitDstStageMask = &dstStageMask;
+	info.pWaitDstStageMask = dstStageMasks.ptr;
 	info.signalSemaphoreCount = cast(uint) signalSemaphores.length;
 	info.pSignalSemaphores = signalSemaphores.ptr;
 	info.commandBufferCount = cast(uint) cmdBuffers.length;
@@ -382,7 +384,10 @@ struct Queue {
 	}
 	// für variadic parameter zuerst waitsemaphores, dann cmdBuffers, und danach signalsemaphores
 	VkResult submit(VkCommandBuffer[] cmdBuffers, VkSemaphore[] waitSemaphores, VkSemaphore[] signalSemaphores, VkPipelineStageFlags dstStageMask, VkFence fence) {
-		return submit(array(submitInfo(cmdBuffers, waitSemaphores, signalSemaphores, dstStageMask)), fence);
+		// all semaphores are waited for at the same stages
+		auto dstStageMasks = Vector!VkPipelineStageFlags(waitSemaphores.length);
+		foreach (ref mask; dstStageMasks) mask = dstStageMask;
+		return submit(array(submitInfo(cmdBuffers, waitSemaphores, signalSemaphores, dstStageMasks)), fence);
 	}
 	VkResult submit(Args...)(in Args args) {
 		auto waitSemaphores = compatibleTypesToArrayInGroup!(VkSemaphore, 0, Args)(args);
