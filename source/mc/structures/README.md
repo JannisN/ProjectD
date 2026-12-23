@@ -104,6 +104,7 @@ weight 3. `nothing=weight` is the chance that the connector stays closed.
 | `pieces N` | largest number of pieces of one instance, up to 48 | 48 |
 | `depth N` | largest number of connections from the start to a piece | 8 |
 | `slope N` | how many blocks the ground below a piece may differ from the ground of the start | 3 |
+| `underground N` | the floor of the start is N blocks below the surface, see below | 0 (on the surface) |
 
 Inside a piece, before its first layer:
 
@@ -111,6 +112,25 @@ Inside a piece, before its first layer:
 |---|---|
 | `limit N` | at most N of this piece per instance |
 | `min_depth N` | only that many connections away from the start or further |
+| `repeat_up N` | first piece of an underground structure only: see below |
+
+Doorways are usually two blocks high: `above c open closed` makes `c` become `open` if the connector further down
+in the same column is connected, `closed` if not.
+
+```
+connector > rooms air cobblestone
+above ^ air cobblestone
+```
+
+## Underground structures
+
+With `underground N` pieces are placed below the ground (also below water). They never break through the surface,
+and structures on the surface can stand above them. Pieces go up and down if the connectors of a piece are at
+different heights, like the stairs in `dungeon.mcs`.
+
+To get in, give the first piece `repeat_up N`: its top N layers are repeated until one block above the ground.
+Cells that are `_` in these layers keep the terrain, the others are also cleared up to the sky. The dungeon uses
+this for a spiral staircase with one step per layer and N = 8.
 
 Pieces are added breadth first. A piece is dropped if it would overlap another one, leave the radius, stand on
 water or too steep ground, or overlap another structure; then a few other choices are tried. The result only

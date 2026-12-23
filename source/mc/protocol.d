@@ -9,9 +9,15 @@ import mc.world;
 import core.stdc.string : memmove, memcpy;
 
 enum ushort defaultPort = 25565;
-enum uint protocolVersion = 6;
-enum float dayLength = 300.0f; // seconds of a full day
-enum int viewDistance = 6; // in chunks, radius
+enum uint protocolVersion = 8;
+enum float dayLength = 1200.0f; // seconds of a full day (20 minutes)
+// how far a player sees, in chunks (radius). Every client chooses its own
+enum int defaultViewDistance = 6;
+enum int minViewDistance = 2;
+enum int maxViewDistance = 16;
+int clampViewDistance(int d) {
+	return d < minViewDistance ? minViewDistance : (d > maxViewDistance ? maxViewDistance : d);
+}
 enum size_t maxMessageSize = 1 << 20;
 
 enum MsgType : ubyte {
@@ -21,6 +27,7 @@ enum MsgType : ubyte {
 	setBlock = 3, // i32 x, i32 y, i32 z, u8 block
 	interact = 4, // i32 x, i32 y, i32 z (right click on a lever)
 	chat = 5, // string text, lines starting with / are commands
+	viewDistance = 6, // u8 chunks, how far the server has to send the world
 
 	// server -> client
 	welcome = 32, // u32 playerId, u32 seed, f32 x, y, z (spawn), f32 time of day
@@ -34,6 +41,9 @@ enum MsgType : ubyte {
 	chatMessage = 40, // string line to show in the chat
 	teleport = 41, // f32 x, y, z
 	explosion = 42, // f32 x, y, z
+	entitySpawn = 43, // u32 id, u8 kind, u32 look, f32 x, y, z, yaw
+	entityMove = 44, // u32 id, f32 x, y, z, yaw
+	entityRemove = 45, // u32 id
 }
 
 // growable byte buffer

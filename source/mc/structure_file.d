@@ -20,6 +20,7 @@ enum ubyte keepTerrain = 255;
 // what a character of a layer stands for
 struct PaletteEntry {
 	bool defined;
+	bool above; // a doorway: opens with the connector below it, blocks[0] if so, blocks[1] if not
 	int connector = -1; // index into kinds
 	int count; // blocks, one of them is picked at random
 	ubyte[maxMix] blocks;
@@ -57,6 +58,7 @@ struct Piece {
 	int width, depth, height; // x, z, y
 	int limit = maxParts; // instances in one structure
 	int minDepth; // connections from the first piece
+	int repeatUp; // underground: the top layers that repeat until the surface is reached
 	ubyte* cells; // characters, height * depth * width, never freed
 	int connectorCount;
 	Connector[maxPieceConnectors] connectors;
@@ -78,6 +80,7 @@ struct Structure {
 	int pieceLimit = maxParts;
 	int depthLimit = 8;
 	int slope = 3; // how much the ground may differ from the start
+	int underground; // blocks between the surface and the floor of the start, 0: on the surface
 	bool stitched; // has connectors
 	int pieceCount;
 	Piece[maxPieces] pieces; // the first one is the start
@@ -248,11 +251,12 @@ bool parseStructure(string name, const(char)[] text, ref Structure s, ref const(
 		} else if (first == "piece") {
 			if (rest.length == 0) return fail("piece takes a name");
 			if (!newPiece(rest)) return false;
-		} else if (piece !is null && (first == "limit" || first == "min_depth") && !inLayer) {
+		} else if (piece !is null && (first == "limit" || first == "min_depth" || first == "repeat_up") && !inLayer) {
 			int value;
 			if (!number(rest, value)) return fail("expected a number");
 			if (first == "limit") piece.limit = value;
-			else piece.minDepth = value;
+			else if (first == "min_depth") piece.minDepth = value;
+			else piece.repeatUp = value;
 		} else if (inLayer) {
 			if (piece.width == 0) piece.width = cast(int) line.length;
 			if (line.length != piece.width) return fail("all rows of a piece need the same length");
@@ -264,10 +268,10 @@ bool parseStructure(string name, const(char)[] text, ref Structure s, ref const(
 			}
 			rows++;
 		} else if (piece !is null) {
-			return fail("expected layer, piece, limit or min_depth");
-		} else if (first == "block" || first == "connector") {
+			return fail("expected layer, piece, limit, min_depth or repeat_up");
+		} else if (first == "block" || first == "connector" || first == "above") {
 			auto key = word(rest);
-			if (key.length != 1 || key[0] >= 128 || key[0] <= ' ' || key[0] == '#') return fail("block and connector take a single character first");
+			if (key.length != 1 || key[0] >= 128 || key[0] <= ' ' || key[0] == '#') return fail("block, connector and above take a single character first");
 			if (key[0] == '.' || key[0] == '_') return fail("'.' (air) and '_' (terrain) cannot be redefined");
 			PaletteEntry* e = &s.palette[key[0]];
 			*e = PaletteEntry.init;
@@ -284,6 +288,14 @@ bool parseStructure(string name, const(char)[] text, ref Structure s, ref const(
 					e.total += weight;
 				}
 				if (e.count == 0) return fail("block takes a character and a block name");
+			} else if (first == "above") {
+				auto open = word(rest);
+				auto closed = word(rest);
+				if (!blockByName(open, e.blocks[0]) || !blockByName(closed, e.blocks[1]) || rest.length > 0) {
+					return fail("above takes: character block_if_connected block_if_not");
+				}
+				e.above = true;
+				e.count = 1;
 			} else {
 				if (s.kindCount == maxConnectorKinds) return fail("too many connectors");
 				e.connector = s.kindCount;
@@ -321,6 +333,7 @@ bool parseStructure(string name, const(char)[] text, ref Structure s, ref const(
 			else if (first == "pieces") s.pieceLimit = value;
 			else if (first == "depth") s.depthLimit = value;
 			else if (first == "slope") s.slope = value;
+			else if (first == "underground") s.underground = value;
 			else return fail("unknown setting");
 		}
 	}
@@ -331,6 +344,9 @@ bool parseStructure(string name, const(char)[] text, ref Structure s, ref const(
 	foreach (i; 0 .. s.pieceCount) {
 		Piece* p = &s.pieces[i];
 		if (s.ground >= p.height) return fail("ground has to be one of the layers of every piece");
+		if (p.repeatUp > 0 && (i != 0 || s.underground == 0 || p.repeatUp > p.height)) {
+			return fail("repeat_up is only for the first piece of an underground structure");
+		}
 		if (s.stitched) {
 			if (p.width > s.radius || p.depth > s.radius) return fail("radius has to be at least the size of the largest piece");
 		} else if (s.spacing <= p.width || s.spacing <= p.depth) {

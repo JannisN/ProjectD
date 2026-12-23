@@ -5,6 +5,7 @@ module mc.client_net;
 import functions;
 import utils;
 import mc.world;
+import mc.entity;
 import mc.protocol;
 import mc.net;
 import mc.chat;
@@ -13,6 +14,16 @@ struct RemotePlayer {
 	uint id;
 	String name;
 	float x = 0, y = 0, z = 0, yaw = 0, pitch = 0;
+}
+
+struct RemoteEntity {
+	uint id;
+	ubyte kind;
+	uint look;
+	float x = 0, y = 0, z = 0, yaw = 0; // as drawn, follows the server smoothly
+	float targetX = 0, targetY = 0, targetZ = 0, targetYaw = 0; // as the server said
+	float phase = 0; // of the steps
+	float swing = 0; // how far the legs swing, 0 .. 1
 }
 
 struct GameClient {
@@ -25,6 +36,8 @@ struct GameClient {
 	float spawnX = 0, spawnY = 0, spawnZ = 0;
 	float time = 0; // time of the world in seconds, the server corrects it
 	Vector!RemotePlayer players;
+	Vector!RemoteEntity entities; // only the first entityCount are valid
+	size_t entityCount;
 	String disconnectReason;
 	uint chunksReceived;
 	uint blockUpdates;
@@ -90,6 +103,35 @@ struct GameClient {
 		}
 		connection.flush();
 		if (connection.closed) connected = false;
+	}
+
+	private RemoteEntity* findEntity(uint id) {
+		foreach (i; 0 .. entityCount) {
+			if (entities[i].id == id) return &entities[i];
+		}
+		return null;
+	}
+
+	// moves the entities towards where the server says they are and animates their steps
+	void animateEntities(float dt) {
+		import core.stdc.math : sinf, cosf, atan2f, sqrtf;
+		float k = dt * 12;
+		if (k > 1) k = 1;
+		if (dt <= 0) return;
+		foreach (i; 0 .. entityCount) {
+			RemoteEntity* e = &entities[i];
+			float dx = (e.targetX - e.x) * k, dz = (e.targetZ - e.z) * k;
+			e.x += dx;
+			e.y += (e.targetY - e.y) * k;
+			e.z += dz;
+			float turn = e.targetYaw - e.yaw;
+			e.yaw += atan2f(sinf(turn), cosf(turn)) * k;
+			float walked = sqrtf(dx * dx + dz * dz);
+			e.phase += walked * 3.5f;
+			float wanted = walked / dt / 1.5f;
+			if (wanted > 1) wanted = 1;
+			e.swing += (wanted - e.swing) * (dt * 8 > 1 ? 1 : dt * 8);
+		}
 	}
 
 	private void handle(MsgType type, const(ubyte)[] payload) {
@@ -166,6 +208,38 @@ struct GameClient {
 				if (r.ok) chat.add(text, uptime);
 				break;
 			}
+			case MsgType.entitySpawn: {
+				RemoteEntity e;
+				e.id = r.u32();
+				e.kind = r.u8();
+				e.look = r.u32();
+				e.x = e.targetX = r.f32();
+				e.y = e.targetY = r.f32();
+				e.z = e.targetZ = r.f32();
+				e.yaw = e.targetYaw = r.f32();
+				if (!r.ok || e.kind >= EntityKind.count || findEntity(e.id) !is null) break;
+				if (entityCount >= entities.length) entities.resize(entityCount + 16);
+				entities[entityCount++] = e;
+				break;
+			}
+			case MsgType.entityMove: {
+				uint id = r.u32();
+				float x = r.f32(), y = r.f32(), z = r.f32(), yaw = r.f32();
+				RemoteEntity* e = findEntity(id);
+				if (r.ok && e !is null) {
+					e.targetX = x;
+					e.targetY = y;
+					e.targetZ = z;
+					e.targetYaw = yaw;
+				}
+				break;
+			}
+			case MsgType.entityRemove: {
+				uint id = r.u32();
+				RemoteEntity* e = findEntity(id);
+				if (r.ok && e !is null) *e = entities[--entityCount];
+				break;
+			}
 			case MsgType.explosion: {
 				float x = r.f32(), y = r.f32(), z = r.f32();
 				if (r.ok) {
@@ -218,6 +292,11 @@ struct GameClient {
 			w.i32(y);
 			w.i32(z);
 		});
+	}
+
+	void sendViewDistance(int chunks) {
+		if (!connected) return;
+		connection.send(MsgType.viewDistance, (ref Writer w) { w.u8(cast(ubyte) chunks); });
 	}
 
 	// the change is applied locally right away, the server confirms or corrects it

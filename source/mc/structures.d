@@ -4,7 +4,7 @@ module mc.structures;
 //
 // The structures are text files in mc/structures (*.mcs, the format is described in mc/structures/README.md),
 // they are compiled into the server and read when the first chunk is generated (structure_file.d).
-// A structure is either one fixed piece or is stitched together from random pieces.
+// A structure is either one fixed piece or is stitched together from random pieces, on the surface or below it.
 //
 // To add a structure: write the file and add it to the list in loadStructures().
 //
@@ -17,7 +17,7 @@ import mc.terrain : terrainHeight;
 import mc.structure_file;
 import functions;
 
-enum int structureCount = 3;
+enum int structureCount = 4;
 __gshared Structure[structureCount] structures;
 private __gshared bool loaded;
 
@@ -29,6 +29,7 @@ void loadStructures() {
 	load(0, "watchtower", import("watchtower.mcs"));
 	load(1, "cabin", import("cabin.mcs"));
 	load(2, "village", import("village.mcs"));
+	load(3, "dungeon", import("dungeon.mcs"));
 }
 
 private void load(int index, string name, string text) {
@@ -51,14 +52,23 @@ struct Part {
 	int sizeX, sizeY, sizeZ; // after the rotation
 }
 
+// what a piece takes up: structures on different levels can be on top of each other
+enum uint onSurface = 1, below = 2;
+
+private uint levelsOf(ref const Structure def, int piece) {
+	if (def.underground == 0) return onSurface;
+	return def.pieces[piece].repeatUp > 0 ? onSurface | below : below; // a shaft is both
+}
+
 // one instance of a structure
 struct Layout {
 	int count;
 	Part[maxParts] parts;
 
-	bool touches(int x, int z, int sizeX, int sizeZ) const {
+	// is a part on one of the given levels within the rectangle
+	bool touches(ref const Structure def, int x, int z, int sizeX, int sizeZ, uint levels) const {
 		foreach (ref p; parts[0 .. count]) {
-			if (p.x < x + sizeX && x < p.x + p.sizeX && p.z < z + sizeZ && z < p.z + p.sizeZ) return true;
+			if ((levelsOf(def, p.piece) & levels) && p.x < x + sizeX && x < p.x + p.sizeX && p.z < z + sizeZ && z < p.z + p.sizeZ) return true;
 		}
 		return false;
 	}
@@ -145,12 +155,24 @@ private bool makeLayout(int s, int cellX, int cellZ, uint seed, ref Layout layou
 		start.x = cellX * def.spacing + cast(int) ((h >> 10) % (def.spacing - start.sizeX));
 		start.z = cellZ * def.spacing + cast(int) ((h >> 20) % (def.spacing - start.sizeZ));
 	}
-	// only on reasonably flat, dry land
+	// only on reasonably flat, dry land (what is completely underground does not care)
+	bool surface = (levelsOf(*def, 0) & onSurface) != 0;
 	int lowest, highest;
 	groundRange(start.x, start.z, start.sizeX, start.sizeZ, seed, lowest, highest);
-	if (lowest <= seaLevel + 1 || highest - lowest > def.slope) return false;
+	if (surface && (lowest <= seaLevel + 1 || highest - lowest > def.slope)) return false;
 	int ground = terrainHeight(start.x + start.sizeX / 2, start.z + start.sizeZ / 2, seed);
-	start.y = ground - def.ground;
+	if (def.underground > 0) {
+		start.y = ground - def.underground;
+		if (surface) {
+			// the shaft ends one block above the ground
+			if (ground + 2 - start.y < start.sizeY) return false;
+			start.sizeY = ground + 2 - start.y;
+		} else if (start.y + start.sizeY > lowest - 2) {
+			return false;
+		}
+	} else {
+		start.y = ground - def.ground;
+	}
 	if (start.y < 1 || start.y + start.sizeY >= chunkHeight) return false;
 	if (overlapsEarlier(s, start, seed)) return false;
 	layout.count = 1;
@@ -162,7 +184,7 @@ private bool makeLayout(int s, int cellX, int cellZ, uint seed, ref Layout layou
 // does the part collide with a structure that has priority
 private bool overlapsEarlier(int s, ref const Part part, uint seed) {
 	foreach (other; 0 .. s) {
-		if (overlaps(other, part.x, part.z, part.sizeX, part.sizeZ, seed)) return true;
+		if (overlaps(other, part.x, part.z, part.sizeX, part.sizeZ, levelsOf(structures[s], part.piece), seed)) return true;
 	}
 	return false;
 }
@@ -261,18 +283,23 @@ private bool fits(int s, ref const Layout layout, ref const Part part, int groun
 	}
 	int lowest, highest;
 	groundRange(part.x, part.z, part.sizeX, part.sizeZ, seed, lowest, highest);
-	if (lowest <= seaLevel || lowest < ground - def.slope || highest > ground + def.slope) return false;
+	if (def.underground > 0) {
+		// stays covered by the ground
+		if (part.y + part.sizeY > lowest - 2) return false;
+	} else if (lowest <= seaLevel || lowest < ground - def.slope || highest > ground + def.slope) {
+		return false;
+	}
 	return !overlapsEarlier(s, part, seed);
 }
 
 // is there an instance of structure s within the rectangle
-private bool overlaps(int s, int x, int z, int sizeX, int sizeZ, uint seed) {
+private bool overlaps(int s, int x, int z, int sizeX, int sizeZ, uint levels, uint seed) {
 	loadStructures();
 	int spacing = structures[s].spacing;
 	foreach (cz; floorDiv(z, spacing) .. floorDiv(z + sizeZ - 1, spacing) + 1) {
 		foreach (cx; floorDiv(x, spacing) .. floorDiv(x + sizeX - 1, spacing) + 1) {
 			Layout layout = void;
-			if (structureInCell(s, cx, cz, seed, layout) && layout.touches(x, z, sizeX, sizeZ)) return true;
+			if (structureInCell(s, cx, cz, seed, layout) && layout.touches(structures[s], x, z, sizeX, sizeZ, levels)) return true;
 		}
 	}
 	return false;
@@ -281,7 +308,7 @@ private bool overlaps(int s, int x, int z, int sizeX, int sizeZ, uint seed) {
 // keeps trees away from the walls
 bool nearStructure(int x, int z, int margin, uint seed) {
 	foreach (s; 0 .. structureCount) {
-		if (overlaps(s, x - margin, z - margin, 2 * margin + 1, 2 * margin + 1, seed)) return true;
+		if (overlaps(s, x - margin, z - margin, 2 * margin + 1, 2 * margin + 1, onSurface, seed)) return true;
 	}
 	return false;
 }
@@ -295,7 +322,7 @@ void placeStructures(ref Chunk chunk, uint seed) {
 		foreach (cz; floorDiv(oz, spacing) .. floorDiv(oz + chunkSize - 1, spacing) + 1) {
 			foreach (cx; floorDiv(ox, spacing) .. floorDiv(ox + chunkSize - 1, spacing) + 1) {
 				Layout layout = void;
-				if (!structureInCell(s, cx, cz, seed, layout) || !layout.touches(ox, oz, chunkSize, chunkSize)) continue;
+				if (!structureInCell(s, cx, cz, seed, layout) || !layout.touches(structures[s], ox, oz, chunkSize, chunkSize, onSurface | below)) continue;
 				// first clear above all pieces, then build them (they can be on top of each other)
 				foreach (ref part; layout.parts[0 .. layout.count]) prepare(chunk, structures[s], part, seed);
 				foreach (ref part; layout.parts[0 .. layout.count]) build(chunk, structures[s], part, seed);
@@ -307,6 +334,8 @@ void placeStructures(ref Chunk chunk, uint seed) {
 // foundation, and no trees or ground above the roof
 private void prepare(ref Chunk chunk, ref const Structure def, ref const Part part, uint seed) {
 	const Piece* piece = &def.pieces[part.piece];
+	bool underground = def.underground > 0;
+	if (underground && piece.repeatUp == 0) return;
 	foreach (v; 0 .. piece.depth) {
 		foreach (u; 0 .. piece.width) {
 			int dx, dz;
@@ -314,10 +343,13 @@ private void prepare(ref Chunk chunk, ref const Structure def, ref const Part pa
 			int x = part.x + dx - chunk.cx * chunkSize;
 			int z = part.z + dz - chunk.cz * chunkSize;
 			if (x < 0 || x >= chunkSize || z < 0 || z >= chunkSize) continue;
-			if (piece.get(u, 0, v) != '_') {
+			if (underground) {
+				// only the shaft itself is open to the sky
+				if (piece.get(u, piece.height - 1, v) == '_') continue;
+			} else if (piece.get(u, 0, v) != '_') {
 				for (int y = part.y - 1; y > terrainHeight(part.x + dx, part.z + dz, seed); y--) chunk.set(x, y, z, def.foundation);
 			}
-			foreach (y; part.y + piece.height .. chunkHeight) chunk.set(x, y, z, Block.air);
+			foreach (y; part.y + part.sizeY .. chunkHeight) chunk.set(x, y, z, Block.air);
 		}
 	}
 }
@@ -331,7 +363,9 @@ private void build(ref Chunk chunk, ref const Structure def, ref const Part part
 			int x = part.x + dx - chunk.cx * chunkSize;
 			int z = part.z + dz - chunk.cz * chunkSize;
 			if (x < 0 || x >= chunkSize || z < 0 || z >= chunkSize) continue;
-			foreach (layer; 0 .. piece.height) {
+			foreach (height; 0 .. part.sizeY) {
+				// above the piece the top layers repeat (a shaft up to the surface)
+				int layer = height < piece.height ? height : piece.height - piece.repeatUp + (height - piece.height) % piece.repeatUp;
 				const PaletteEntry* e = &def.palette[piece.get(u, layer, v)];
 				ubyte block = e.blocks[0];
 				if (e.connector >= 0) {
@@ -341,16 +375,27 @@ private void build(ref Chunk chunk, ref const Structure def, ref const Part part
 						if (k.x == u && k.y == layer && k.z == v) connected = (part.connected & (1 << c)) != 0;
 					}
 					block = connected ? def.kinds[e.connector].open : def.kinds[e.connector].closed;
+				} else if (e.above) {
+					bool connected;
+					int nearest = -1;
+					foreach (c; 0 .. piece.connectorCount) {
+						const Connector* k = &piece.connectors[c];
+						if (k.x == u && k.z == v && k.y < layer && k.y > nearest) {
+							nearest = k.y;
+							connected = (part.connected & (1 << c)) != 0;
+						}
+					}
+					block = e.blocks[connected ? 0 : 1];
 				} else if (e.count > 1) {
 					// a random mix, the same for the same position
-					int choice = hash2(part.x + dx, part.z + dz, seed + (part.y + layer) * 7919) % e.total;
+					int choice = hash2(part.x + dx, part.z + dz, seed + (part.y + height) * 7919) % e.total;
 					foreach (i; 0 .. e.count) {
 						block = e.blocks[i];
 						choice -= e.weights[i];
 						if (choice < 0) break;
 					}
 				}
-				if (block != keepTerrain) chunk.set(x, part.y + layer, z, rotateBlock(block, part.rotation));
+				if (block != keepTerrain) chunk.set(x, part.y + height, z, rotateBlock(block, part.rotation));
 			}
 		}
 	}

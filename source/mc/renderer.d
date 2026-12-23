@@ -21,8 +21,8 @@ import mc.hud : HudVertex;
 import png;
 import core.stdc.string : memcpy, memset;
 
-enum uint maxInstances = 2048;
-enum uint maxPlayerVertices = 16 * 6 * 6 * 4 * 6; // generous capacity for the player models
+enum uint maxInstances = 4096; // enough for the largest render distance
+enum uint maxPlayerVertices = 64 * 1024; // the models of players and entities, rebuilt every frame
 enum float nearPlane = 0.05f;
 enum float farPlane = 400.0f;
 enum uint maxHudVertices = 131072;
@@ -178,10 +178,12 @@ struct Renderer {
 	GpuMesh* playerMesh;
 	MeshList opaqueList; // visible meshes
 	MeshList waterList; // visible transparent meshes
+	float fogEnd = 100; // rasterizer: blocks at which the distance fog is complete
 	MeshList shadowList; // rasterizer: everything that casts shadows, also outside of the view
 
 	// lighting of the rasterizer (declared after the resources it uses, so that it is destroyed first)
 	Shader waterShader;
+	Shader waterAbsorbShader;
 	Shader shadowShader;
 	RenderPass shadowRenderPass;
 	AllocatedResource!Image shadowImage;
@@ -194,6 +196,7 @@ struct Renderer {
 	DescriptorSet rasterSet;
 	PipelineLayout shadowLayout;
 	GraphicsPipeline shadowPipeline;
+	GraphicsPipeline waterAbsorbPipeline;
 	GraphicsPipeline waterPipeline;
 	Shader skyVertShader;
 	Shader skyFragShader;
@@ -396,6 +399,8 @@ struct Renderer {
 		skyFragShader = device.createShader(skyFragSource);
 		skyLayout = device.createPipelineLayout([], array(VkPushConstantRange(VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT, 0, SkyPush.sizeof)));
 		waterShader = device.createShader(waterSource);
+		enum string waterAbsorbSource = import("water_absorb_frag.spv");
+		waterAbsorbShader = device.createShader(waterAbsorbSource);
 		shadowShader = device.createShader(shadowSource);
 
 		auto format = VkFormat.VK_FORMAT_D32_SFLOAT;
@@ -784,6 +789,7 @@ struct Renderer {
 		depthView.destroy();
 		depthImage.destroy();
 		rasterPipeline.destroy();
+		waterAbsorbPipeline.destroy();
 		waterPipeline.destroy();
 		skyPipeline.destroy();
 		destroyTargets();
@@ -919,18 +925,32 @@ struct Renderer {
 		auto depthStencil = depthStencilState(true, true, VkCompareOp.VK_COMPARE_OP_LESS, false, false, VkStencilOpState(), VkStencilOpState(), 0.0, 1.0);
 		rasterPipeline = renderPass.createGraphicsPipeline(vertStage, fragStage, vertexInput, inputAssembly, viewportInfo, rasterization, multisample, blend, depthStencil, rasterLayout);
 
-		// water: same vertices, blended over the opaque blocks
+		// Water: same vertices, two passes over the opaque blocks. The first one multiplies them with what gets
+		// through the water (per color), the second one adds the light of the water: new + old * (1 - new)
+		auto absorbStage = shaderStageInfo(VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT, waterAbsorbShader, "main", [], 0, null);
+		VkPipelineColorBlendAttachmentState multiply = blendAttachment;
+		multiply.blendEnable = VK_TRUE;
+		multiply.srcColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ZERO;
+		multiply.dstColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_SRC_COLOR;
+		multiply.colorBlendOp = VkBlendOp.VK_BLEND_OP_ADD;
+		multiply.srcAlphaBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ZERO;
+		multiply.dstAlphaBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE;
+		multiply.alphaBlendOp = VkBlendOp.VK_BLEND_OP_ADD;
+		VkPipelineColorBlendAttachmentState untouched = blendAttachment; // the distance for the anti aliasing
+		untouched.colorWriteMask = 0;
+		auto absorbBlend = colorBlendState(false, VkLogicOp.VK_LOGIC_OP_COPY, array(multiply, untouched), [0.0, 0.0, 0.0, 0.0]);
+		waterAbsorbPipeline = renderPass.createGraphicsPipeline(vertStage, absorbStage, vertexInput, inputAssembly, viewportInfo, rasterization, multisample, absorbBlend, depthStencil, rasterLayout);
+
 		auto waterStage = shaderStageInfo(VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT, waterShader, "main", [], 0, null);
-		VkPipelineColorBlendAttachmentState alpha = blendAttachment;
-		alpha.blendEnable = VK_TRUE;
-		alpha.srcColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_SRC_ALPHA;
-		alpha.dstColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-		alpha.colorBlendOp = VkBlendOp.VK_BLEND_OP_ADD;
-		alpha.srcAlphaBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE;
-		alpha.dstAlphaBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ZERO;
-		alpha.alphaBlendOp = VkBlendOp.VK_BLEND_OP_ADD;
-		auto waterBlend = colorBlendState(false, VkLogicOp.VK_LOGIC_OP_COPY, array(alpha, blendAttachment), [0.0, 0.0, 0.0, 0.0]);
-		waterPipeline = renderPass.createGraphicsPipeline(vertStage, waterStage, vertexInput, inputAssembly, viewportInfo, rasterization, multisample, waterBlend, depthStencil, rasterLayout);
+		VkPipelineColorBlendAttachmentState add = multiply;
+		add.srcColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE;
+		add.dstColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+		add.srcAlphaBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE;
+		add.dstAlphaBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ZERO;
+		auto waterBlend = colorBlendState(false, VkLogicOp.VK_LOGIC_OP_COPY, array(add, blendAttachment), [0.0, 0.0, 0.0, 0.0]);
+		// only the nearest surface, which the first pass left in the depth buffer
+		auto sameDepth = depthStencilState(true, false, VkCompareOp.VK_COMPARE_OP_LESS_OR_EQUAL, false, false, VkStencilOpState(), VkStencilOpState(), 0.0, 1.0);
+		waterPipeline = renderPass.createGraphicsPipeline(vertStage, waterStage, vertexInput, inputAssembly, viewportInfo, rasterization, multisample, waterBlend, sameDepth, rasterLayout);
 
 		// sky: drawn first, without vertices and without touching the depth buffer
 		auto skyVertStage = shaderStageInfo(VkShaderStageFlagBits.VK_SHADER_STAGE_VERTEX_BIT, skyVertShader, "main", [], 0, null);
@@ -1134,6 +1154,7 @@ struct Renderer {
 		foreach (i; 0 .. shadowList.count) {
 			drawMesh(shadowList.items[i]);
 		}
+		drawMesh(playerMesh); // players and entities
 		drawMesh(playerMesh);
 		cmdBuffer.endRenderPass();
 	}
@@ -1148,6 +1169,7 @@ struct Renderer {
 		push.sun[0] = sun.x;
 		push.sun[1] = sun.y;
 		push.sun[2] = sun.z;
+		push.sun[3] = fogEnd;
 
 		VkClearValue depthClear;
 		depthClear.depthStencil = VkClearDepthStencilValue(1.0f, 0);
@@ -1170,6 +1192,10 @@ struct Renderer {
 			drawMesh(opaqueList.items[i]);
 		}
 		drawMesh(playerMesh);
+		cmdBuffer.bindPipeline(waterAbsorbPipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
+		foreach (i; 0 .. waterList.count) {
+			drawMesh(waterList.items[i]);
+		}
 		cmdBuffer.bindPipeline(waterPipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
 		foreach (i; 0 .. waterList.count) {
 			drawMesh(waterList.items[i]);

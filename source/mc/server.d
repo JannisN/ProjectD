@@ -12,6 +12,8 @@ import mc.protocol;
 import mc.net;
 import mc.redstone;
 import mc.mechanics;
+import mc.entity;
+import mc.entities;
 import mc.server_commands : runCommand;
 import core.stdc.string : memset;
 import core.stdc.stdio : fflush, FILE, fopen, fclose, fread, fwrite;
@@ -29,6 +31,10 @@ struct ServerClient {
 	float age = 0; // seconds since connecting
 	float x = 0, y = 0, z = 0, yaw = 0, pitch = 0;
 	Vector!ulong sent; // chunks the client has
+	int viewDistance = defaultViewDistance;
+	// everything around this chunk has been sent
+	bool streamed;
+	int streamedX, streamedZ;
 }
 
 struct Fuse {
@@ -47,6 +53,8 @@ struct Server {
 	Vector!Fuse fuses; // lit tnt
 	size_t fuseCount;
 	float simTimer = 0;
+	Entities entities;
+	float entityTimer = 0;
 	FILE* saveFile; // log of all block edits
 	ServerClient*[maxClients] clients;
 	bool commandsAllowed = true; // commands that change the world, MC_COMMANDS=0 turns them off
@@ -209,6 +217,7 @@ struct Server {
 		}
 		foreach (ch; chain) light(ch.x, ch.y, ch.z, 0.4f + (hash2(ch.x, ch.z, ch.y) % 100) / 150.0f);
 		float fx = x + 0.5f, fy = y + 0.5f, fz = z + 0.5f;
+		entities.knock(fx, fy, fz);
 		broadcast(MsgType.explosion, (ref Writer w) { w.f32(fx); w.f32(fy); w.f32(fz); });
 	}
 
@@ -373,6 +382,7 @@ struct Server {
 				w.f32(sz);
 				w.f32(tm);
 			});
+			foreach (ref m; entities.mobs[0 .. entities.count]) sendSpawn(c, m);
 			// introduce everybody to everybody
 			foreach (o; clients) {
 				if (o is null || !o.joined || o is c) continue;
@@ -427,6 +437,11 @@ struct Server {
 				setDoor(world, x, y, z, !doorOpen(old), changes);
 				apply(changes);
 			}
+		} else if (type == MsgType.viewDistance) {
+			ubyte d = r.u8();
+			if (!r.ok) return;
+			c.viewDistance = clampViewDistance(d);
+			c.streamed = false;
 		} else if (type == MsgType.setBlock) {
 			int x = r.i32(), y = r.i32(), z = r.i32();
 			ubyte b = r.u8();
@@ -471,8 +486,10 @@ struct Server {
 		int pcx = floorDiv(cast(int) c.x, chunkSize);
 		int pcz = floorDiv(cast(int) c.z, chunkSize);
 		int budget = chunksPerTick;
+		if (c.streamed && c.streamedX == pcx && c.streamedZ == pcz) return;
+		c.streamed = false;
 		// nearest rings first
-		foreach (ring; 0 .. viewDistance + 1) {
+		foreach (ring; 0 .. c.viewDistance + 1) {
 			foreach (dz; -ring .. ring + 1) {
 				foreach (dx; -ring .. ring + 1) {
 					if ((dx < 0 ? -dx : dx) != ring && (dz < 0 ? -dz : dz) != ring) continue;
@@ -493,6 +510,9 @@ struct Server {
 				}
 			}
 		}
+		c.streamed = true;
+		c.streamedX = pcx;
+		c.streamedZ = pcz;
 	}
 
 	void simulateRedstone() {
@@ -508,6 +528,59 @@ struct Server {
 		burnFuses(0.1f);
 	}
 
+	void sendSpawn(ServerClient* c, ref const Mob m) {
+		c.connection.send(MsgType.entitySpawn, (ref Writer w) {
+			w.u32(m.id);
+			w.u8(m.kind);
+			w.u32(m.look);
+			w.f32(m.x);
+			w.f32(m.y);
+			w.f32(m.z);
+			w.f32(m.yaw);
+		});
+	}
+
+	// used by /summon, false if there are too many
+	bool summon(ubyte kind, float x, float y, float z) {
+		Mob* m = entities.spawn(kind, x, y, z);
+		if (m is null) return false;
+		foreach (o; clients) {
+			if (o !is null && o.joined) sendSpawn(o, *m);
+		}
+		return true;
+	}
+
+	void simulateEntities(float dt) {
+		Position[maxClients] players = void;
+		size_t n = 0;
+		foreach (c; clients) {
+			if (c !is null && c.joined) players[n++] = Position(c.x, c.y, c.z);
+		}
+		Vector!uint removed;
+		uint firstNew = entities.nextId;
+		entities.update(world, players[0 .. n], dt, removed);
+		foreach (id; removed) {
+			uint gone = id;
+			broadcast(MsgType.entityRemove, (ref Writer w) { w.u32(gone); });
+		}
+		foreach (ref m; entities.mobs[0 .. entities.count]) {
+			if (m.id >= firstNew) {
+				foreach (o; clients) {
+					if (o !is null && o.joined) sendSpawn(o, m);
+				}
+			} else if (m.changed) {
+				broadcast(MsgType.entityMove, (ref Writer w) {
+					w.u32(m.id);
+					w.f32(m.x);
+					w.f32(m.y);
+					w.f32(m.z);
+					w.f32(m.yaw);
+				});
+			}
+			m.changed = false;
+		}
+	}
+
 	void tick() {
 		time += 1.0f / cast(float) tickRate;
 		timeBroadcast += 1.0f / cast(float) tickRate;
@@ -520,6 +593,11 @@ struct Server {
 		if (simTimer >= 0.1f) {
 			simTimer = 0;
 			simulateRedstone();
+		}
+		entityTimer += 1.0f / cast(float) tickRate;
+		if (entityTimer >= 0.05f) {
+			simulateEntities(entityTimer);
+			entityTimer = 0;
 		}
 		acceptClients();
 		foreach (i; 0 .. maxClients) {
@@ -564,6 +642,7 @@ int main() {
 	Server server;
 	server.seed = seed;
 	server.commandsAllowed = envString("MC_COMMANDS", "1") != "0";
+	server.entities.capacity = envInt("MC_ENTITIES", 48);
 	server.time = 0;
 	auto worldPath = envString("MC_WORLD", "world.mcw");
 	if (worldPath != "none" && !server.openWorld(worldPath)) {

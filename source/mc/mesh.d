@@ -7,6 +7,7 @@ import functions;
 import utils;
 import mc.world;
 import mc.models;
+import mc.entity;
 import mc.light;
 import mc.vmath;
 import core.stdc.string : memcpy;
@@ -14,7 +15,7 @@ import core.stdc.string : memcpy;
 struct Vertex {
 	float x, y, z;
 	float r, g, b; // negative: emissive
-	// ambient occlusion (used by the rasterizer only, the path tracer computes it). < 0: water
+	// ambient occlusion (used by the rasterizer only, the path tracer computes it). < 0: water, -(1 + depth)
 	float ao = 1.0f;
 	// sky and block light (see light.d), 65535 = 15. Rasterizer only
 	ushort sky = 65535;
@@ -100,8 +101,25 @@ private ushort lightValue(int sum, int samples) {
 // water surfaces are a bit below the top of the block
 private enum float waterTop = 14.0f / 16.0f;
 
+// how many blocks of water are on top of each other from y downwards
+private int waterDepth(ref World world, int x, int y, int z) {
+	int n = 0;
+	while (n < 12 && world.getBlock(x, y - n, z) == Block.water) n++;
+	return n;
+}
+
 private void meshWater(ref World world, ref LightEngine light, int lx, int y, int lz, int wx, int wz, ref VertexBuilder out_) {
 	bool surface = world.getBlock(wx, y + 1, wz) != Block.water;
+	// depth of the water at the corners of the top, the average of the four columns that meet there, so that
+	// the color changes smoothly towards the shore
+	float[4] depths = 1;
+	if (surface) {
+		foreach (i; 0 .. 4) {
+			int sum = 0;
+			foreach (j; 0 .. 4) sum += waterDepth(world, wx - 1 + (i & 1) + (j & 1), y, wz - 1 + (i >> 1) + (j >> 1));
+			depths[i] = sum * 0.25f;
+		}
+	}
 	float r = blockColors[Block.water][0], g = blockColors[Block.water][1], b = blockColors[Block.water][2];
 	foreach (ref f; faces) {
 		ubyte n = world.getBlock(wx + f.n[0], y + f.n[1], wz + f.n[2]);
@@ -116,7 +134,8 @@ private void meshWater(ref World world, ref LightEngine light, int lx, int y, in
 			float py = y + (oy == 1 && surface ? waterTop : cast(float) oy);
 			float px = wx + (f.n[0] > 0 ? 1 : 0) + su * f.u[0] + sv * f.v[0];
 			float pz = wz + (f.n[2] > 0 ? 1 : 0) + su * f.u[2] + sv * f.v[2];
-			out_.push(Vertex(px, py, pz, r, g, b, -1.0f, sky, glow));
+			float depth = f.n[1] > 0 ? depths[(px > wx ? 1 : 0) + (pz > wz ? 2 : 0)] : 1;
+			out_.push(Vertex(px, py, pz, r, g, b, -(1 + depth), sky, glow));
 		}
 	}
 }
@@ -274,20 +293,70 @@ private void meshModel(ref World world, ref LightEngine light, ubyte block, int 
 	}
 }
 
-// a simple player model: legs, body, head
-// sky, glow: light where the player stands (0..15)
-void meshPlayer(ref VertexBuilder out_, float x, float y, float z, float yaw, uint id, int sky, int glow) {
+// a box of a model in its own coordinates (facing -z, feet at 0), turned by angle around the x axis
+// through the joint at height pivot
+private void limb(ref VertexBuilder out_, Vec3 lo, Vec3 hi, float[3] color, float pivot = 0, float angle = 0) {
 	import core.stdc.math : sinf, cosf;
-	// build in local space (facing -z) and rotate around y
-	float s = sinf(yaw), c = cosf(yaw);
-	float cr = 0.3f + 0.5f * ((id * 37) % 11) / 10.0f;
-	float cg = 0.3f + 0.5f * ((id * 53) % 7) / 6.0f;
-	float cb = 0.3f + 0.5f * ((id * 91) % 5) / 4.0f;
 	size_t start = out_.length;
-	pushBox(out_, Vec3(-0.25f, 0.0f, -0.15f), Vec3(0.25f, 0.75f, 0.15f), 0.2f, 0.25f, 0.6f); // legs
-	pushBox(out_, Vec3(-0.25f, 0.75f, -0.15f), Vec3(0.25f, 1.35f, 0.15f), cr, cg, cb); // body
-	pushBox(out_, Vec3(-0.25f, 1.35f, -0.25f), Vec3(0.25f, 1.85f, 0.25f), 0.85f, 0.7f, 0.55f); // head
-	pushBox(out_, Vec3(-0.12f, 1.55f, -0.30f), Vec3(0.12f, 1.65f, -0.25f), 0.1f, 0.1f, 0.1f); // face marker
+	pushBox(out_, lo, hi, color[0], color[1], color[2]);
+	if (angle == 0) return;
+	float s = sinf(angle), c = cosf(angle);
+	foreach (i; start .. out_.length) {
+		Vertex* v = &out_.data[i];
+		float y = v.y - pivot, z = v.z;
+		v.y = pivot + y * c - z * s;
+		v.z = y * s + z * c;
+	}
+}
+
+private void human(ref VertexBuilder out_, uint look, float phase, float swing) {
+	import core.stdc.math : sinf;
+	static immutable float[3][4] skins = [[0.87f, 0.68f, 0.52f], [0.72f, 0.50f, 0.33f], [0.45f, 0.29f, 0.18f], [0.93f, 0.76f, 0.63f]];
+	static immutable float[3][6] shirts = [[0.70f, 0.12f, 0.10f], [0.10f, 0.45f, 0.20f], [0.12f, 0.25f, 0.65f], [0.85f, 0.65f, 0.10f], [0.55f, 0.20f, 0.55f], [0.85f, 0.85f, 0.82f]];
+	static immutable float[3][4] trousers = [[0.12f, 0.17f, 0.40f], [0.20f, 0.20f, 0.22f], [0.35f, 0.25f, 0.14f], [0.45f, 0.42f, 0.32f]];
+	static immutable float[3][4] hairs = [[0.10f, 0.07f, 0.04f], [0.35f, 0.18f, 0.06f], [0.80f, 0.60f, 0.22f], [0.45f, 0.45f, 0.46f]];
+	float[3] skin = skins[look % 4], shirt = shirts[(look >> 4) % 6], pants = trousers[(look >> 8) % 4], hair = hairs[(look >> 12) % 4];
+	enum float[3] shoe = [0.13f, 0.09f, 0.06f], white = [0.92f, 0.92f, 0.92f], eye = [0.10f, 0.14f, 0.30f], mouth = [0.45f, 0.18f, 0.15f];
+	float a = sinf(phase) * 0.75f * swing;
+	// legs, one forward and one back
+	foreach (side; 0 .. 2) {
+		float x = side == 0 ? -0.23f : 0.01f, angle = side == 0 ? a : -a;
+		limb(out_, Vec3(x, 0.12f, -0.11f), Vec3(x + 0.22f, 0.75f, 0.11f), pants, 0.75f, angle);
+		limb(out_, Vec3(x - 0.005f, 0.0f, -0.14f), Vec3(x + 0.225f, 0.12f, 0.115f), shoe, 0.75f, angle);
+	}
+	limb(out_, Vec3(-0.24f, 0.75f, -0.13f), Vec3(0.24f, 1.38f, 0.13f), shirt);
+	// arms swing against the legs: sleeve and hand
+	foreach (side; 0 .. 2) {
+		float x = side == 0 ? -0.40f : 0.24f, angle = side == 0 ? -a : a;
+		limb(out_, Vec3(x, 1.00f, -0.09f), Vec3(x + 0.16f, 1.38f, 0.09f), shirt, 1.30f, angle);
+		limb(out_, Vec3(x + 0.01f, 0.73f, -0.08f), Vec3(x + 0.15f, 1.00f, 0.08f), skin, 1.30f, angle);
+	}
+	// head, hair on top and at the back, face in front
+	limb(out_, Vec3(-0.22f, 1.38f, -0.22f), Vec3(0.22f, 1.80f, 0.22f), skin);
+	limb(out_, Vec3(-0.235f, 1.72f, -0.235f), Vec3(0.235f, 1.84f, 0.235f), hair);
+	limb(out_, Vec3(-0.235f, 1.46f, 0.12f), Vec3(0.235f, 1.72f, 0.235f), hair);
+	foreach (side; 0 .. 2) {
+		float x = side == 0 ? -0.14f : 0.04f;
+		limb(out_, Vec3(x, 1.57f, -0.225f), Vec3(x + 0.10f, 1.63f, -0.22f), white);
+		limb(out_, Vec3(x + (side == 0 ? 0.05f : 0.0f), 1.57f, -0.23f), Vec3(x + (side == 0 ? 0.10f : 0.05f), 1.63f, -0.225f), eye);
+	}
+	limb(out_, Vec3(-0.07f, 1.46f, -0.225f), Vec3(0.07f, 1.49f, -0.22f), mouth);
+}
+
+// the model of an entity, see entity.d. phase and swing animate the steps, sky, glow: light where it is (0..15)
+void meshEntity(ref VertexBuilder out_, ubyte kind, uint look, float x, float y, float z, float yaw, float phase, float swing, int sky, int glow) {
+	size_t start = out_.length;
+	switch (kind) {
+		case EntityKind.human: human(out_, look, phase, swing); break;
+		default: return;
+	}
+	place(out_, start, x, y, z, yaw, sky, glow);
+}
+
+// turns the vertices of a model to where it faces and puts it into the world
+private void place(ref VertexBuilder out_, size_t start, float x, float y, float z, float yaw, int sky, int glow) {
+	import core.stdc.math : sinf, cosf;
+	float s = sinf(yaw), c = cosf(yaw);
 	foreach (i; start .. out_.length) {
 		Vertex* v = &out_.data[i];
 		float lx = v.x, lz = v.z;
@@ -297,4 +366,19 @@ void meshPlayer(ref VertexBuilder out_, float x, float y, float z, float yaw, ui
 		v.sky = lightValue(sky, 1);
 		v.blockLight = lightValue(glow, 1);
 	}
+}
+
+// a simple player model: legs, body, head
+// sky, glow: light where the player stands (0..15)
+void meshPlayer(ref VertexBuilder out_, float x, float y, float z, float yaw, uint id, int sky, int glow) {
+	// build in local space (facing -z) and rotate around y
+	float cr = 0.3f + 0.5f * ((id * 37) % 11) / 10.0f;
+	float cg = 0.3f + 0.5f * ((id * 53) % 7) / 6.0f;
+	float cb = 0.3f + 0.5f * ((id * 91) % 5) / 4.0f;
+	size_t start = out_.length;
+	pushBox(out_, Vec3(-0.25f, 0.0f, -0.15f), Vec3(0.25f, 0.75f, 0.15f), 0.2f, 0.25f, 0.6f); // legs
+	pushBox(out_, Vec3(-0.25f, 0.75f, -0.15f), Vec3(0.25f, 1.35f, 0.15f), cr, cg, cb); // body
+	pushBox(out_, Vec3(-0.25f, 1.35f, -0.25f), Vec3(0.25f, 1.85f, 0.25f), 0.85f, 0.7f, 0.55f); // head
+	pushBox(out_, Vec3(-0.12f, 1.55f, -0.30f), Vec3(0.12f, 1.65f, -0.25f), 0.1f, 0.1f, 0.1f); // face marker
+	place(out_, start, x, y, z, yaw, sky, glow);
 }

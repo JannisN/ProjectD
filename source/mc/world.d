@@ -47,6 +47,10 @@ enum Block : ubyte {
 	doorSouth, doorSouthUpper, doorSouthOpen, doorSouthOpenUpper,
 	doorWest, doorWestUpper, doorWestOpen, doorWestOpenUpper,
 	tnt, tntPrimed, tntFlash, // a lit fuse alternates between the last two
+	// sticky pistons pull the block in front of them back, same order as the pistons above
+	stickyPistonDown, stickyPistonUp, stickyPistonNorth, stickyPistonSouth, stickyPistonWest, stickyPistonEast,
+	stickyPistonOnDown, stickyPistonOnUp, stickyPistonOnNorth, stickyPistonOnSouth, stickyPistonOnWest, stickyPistonOnEast,
+	stickyPistonHeadDown, stickyPistonHeadUp, stickyPistonHeadNorth, stickyPistonHeadSouth, stickyPistonHeadWest, stickyPistonHeadEast,
 	count // keep last
 }
 
@@ -78,11 +82,22 @@ ubyte lightEmission(ubyte block) {
 // directions of pistons: down, up, north, south, west, east
 static immutable int[3][6] directions = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]];
 
-bool isPiston(ubyte b) { return b >= Block.pistonDown && b <= Block.pistonEast; }
-bool isPistonOn(ubyte b) { return b >= Block.pistonOnDown && b <= Block.pistonOnEast; }
-bool isPistonHead(ubyte b) { return b >= Block.pistonHeadDown && b <= Block.pistonHeadEast; }
-// of any of the three piston blocks
-int pistonFacing(ubyte b) { return (b - Block.pistonDown) % 6; }
+enum PistonPart { base, extended, head }
+
+bool isStickyPiston(ubyte b) { return b >= Block.stickyPistonDown && b <= Block.stickyPistonHeadEast; }
+// a piston block of any kind
+bool isPistonBlock(ubyte b) { return (b >= Block.pistonDown && b <= Block.pistonHeadEast) || isStickyPiston(b); }
+ubyte pistonBlock(PistonPart part, int facing, bool sticky) {
+	return cast(ubyte) ((sticky ? Block.stickyPistonDown : Block.pistonDown) + part * 6 + facing);
+}
+// of any piston block
+int pistonFacing(ubyte b) { return (b - (isStickyPiston(b) ? Block.stickyPistonDown : Block.pistonDown)) % 6; }
+private PistonPart pistonPart(ubyte b) {
+	return cast(PistonPart) ((b - (isStickyPiston(b) ? Block.stickyPistonDown : Block.pistonDown)) / 6);
+}
+bool isPiston(ubyte b) { return isPistonBlock(b) && pistonPart(b) == PistonPart.base; }
+bool isPistonOn(ubyte b) { return isPistonBlock(b) && pistonPart(b) == PistonPart.extended; }
+bool isPistonHead(ubyte b) { return isPistonBlock(b) && pistonPart(b) == PistonPart.head; }
 
 bool isDoor(ubyte b) { return b >= Block.doorNorth && b <= Block.doorWestOpenUpper; }
 // 0 north, 1 east, 2 south, 3 west: the side of the closed door
@@ -99,7 +114,7 @@ bool isTnt(ubyte b) { return b >= Block.tnt && b <= Block.tntFlash; }
 ubyte rotateBlock(ubyte b, int turns) {
 	if (turns == 0) return b;
 	if (isDoor(b)) return makeDoor((doorFacing(b) + turns) & 3, doorOpen(b), doorUpper(b));
-	if (b >= Block.pistonDown && b <= Block.pistonHeadEast) {
+	if (isPistonBlock(b)) {
 		static immutable int[4] clockwise = [2, 5, 3, 4]; // north, east, south, west
 		int facing = pistonFacing(b);
 		foreach (i; 0 .. 4) {
@@ -156,7 +171,7 @@ private string[Block.count] makeNames() {
 	foreach (i; 0 .. 21) n[i] = simple[i];
 	foreach (b; 21 .. cast(int) Block.count) {
 		ubyte u = cast(ubyte) b;
-		n[b] = isPiston(u) ? "piston" : isPistonOn(u) ? "piston (extended)" : isPistonHead(u) ? "piston head"
+		n[b] = isPiston(u) ? (isStickyPiston(u) ? "sticky piston" : "piston") : isPistonOn(u) ? "piston (extended)" : isPistonHead(u) ? "piston head"
 			: isDoor(u) ? (doorOpen(u) ? "door (open)" : "door") : u == Block.tnt ? "tnt" : "tnt (lit)";
 	}
 	return n;
@@ -164,9 +179,9 @@ private string[Block.count] makeNames() {
 static immutable string[Block.count] blockNames = makeNames();
 
 // what can be picked in the inventory, pistons and doors are turned when they are placed
-static immutable ubyte[19] itemBlocks = [Block.grass, Block.dirt, Block.stone, Block.cobblestone, Block.wood, Block.leaves, Block.sand,
+static immutable ubyte[20] itemBlocks = [Block.grass, Block.dirt, Block.stone, Block.cobblestone, Block.wood, Block.leaves, Block.sand,
 	Block.planks, Block.snow, Block.water, Block.lamp, Block.redstoneBlock, Block.leverOff, Block.wireOff, Block.redstoneLampOff,
-	Block.inverterOff, Block.pistonUp, Block.doorSouth, Block.tnt];
+	Block.inverterOff, Block.pistonUp, Block.stickyPistonUp, Block.doorSouth, Block.tnt];
 
 int floorDiv(int a, int b) {
 	int q = a / b;
@@ -412,14 +427,14 @@ enum float playerRadius = 0.3f;
 enum float playerHeight = 1.8f;
 enum float playerEye = 1.62f;
 
-// does the player (feet position) intersect a block with collision
-bool playerCollides(ref World world, float x, float y, float z) {
-	int x0 = cast(int) floorf(x - playerRadius);
-	int x1 = cast(int) floorf(x + playerRadius);
+// does a box that stands at (x, y, z), by default the player, intersect a block with collision
+bool playerCollides(ref World world, float x, float y, float z, float radius = playerRadius, float height = playerHeight) {
+	int x0 = cast(int) floorf(x - radius);
+	int x1 = cast(int) floorf(x + radius);
 	int y0 = cast(int) floorf(y);
-	int y1 = cast(int) floorf(y + playerHeight);
-	int z0 = cast(int) floorf(z - playerRadius);
-	int z1 = cast(int) floorf(z + playerRadius);
+	int y1 = cast(int) floorf(y + height);
+	int z0 = cast(int) floorf(z - radius);
+	int z1 = cast(int) floorf(z + radius);
 	foreach (by; y0 .. y1 + 1) {
 		foreach (bz; z0 .. z1 + 1) {
 			foreach (bx; x0 .. x1 + 1) {
@@ -429,8 +444,8 @@ bool playerCollides(ref World world, float x, float y, float z) {
 				// doors are thin
 				float[3] lo, hi;
 				selectionBounds(block, lo, hi);
-				if (x + playerRadius > bx + lo[0] && x - playerRadius < bx + hi[0] && y + playerHeight > by + lo[1] && y < by + hi[1]
-						&& z + playerRadius > bz + lo[2] && z - playerRadius < bz + hi[2]) return true;
+				if (x + radius > bx + lo[0] && x - radius < bx + hi[0] && y + height > by + lo[1] && y < by + hi[1]
+						&& z + radius > bz + lo[2] && z - radius < bz + hi[2]) return true;
 			}
 		}
 	}
@@ -438,11 +453,12 @@ bool playerCollides(ref World world, float x, float y, float z) {
 }
 
 // moves axis by axis, returns true in onGround if the player stands on something
-void moveWithCollision(ref World world, ref float x, ref float y, ref float z, float dx, float dy, float dz, ref bool onGround) {
-	if (!playerCollides(world, x + dx, y, z)) x += dx;
-	if (!playerCollides(world, x, y, z + dz)) z += dz;
+void moveWithCollision(ref World world, ref float x, ref float y, ref float z, float dx, float dy, float dz, ref bool onGround,
+		float radius = playerRadius, float height = playerHeight) {
+	if (!playerCollides(world, x + dx, y, z, radius, height)) x += dx;
+	if (!playerCollides(world, x, y, z + dz, radius, height)) z += dz;
 	onGround = false;
-	if (!playerCollides(world, x, y + dy, z)) {
+	if (!playerCollides(world, x, y + dy, z, radius, height)) {
 		y += dy;
 	} else if (dy < 0) {
 		onGround = true;

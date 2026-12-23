@@ -14,7 +14,7 @@ layout(location = 3) in vec2 vLight; // sky, block: 1 = level 15
 layout(push_constant) uniform PushConstants {
 	mat4 viewProj;
 	vec4 camPos; // w: time in seconds
-	vec4 sun;
+	vec4 sun; // w: distance at which the fog is complete
 } pc;
 
 layout(set = 0, binding = 0) uniform ShadowParams {
@@ -75,9 +75,14 @@ vec3 surfaceLight(vec3 n, vec3 sunDir) {
 	return direct * mix(0.75, 1.0, vAo) + (ambient + glow) * vAo;
 }
 
+// 0 = clear, 1 = only fog
+float fogAmount(vec3 toCam) {
+	return smoothstep(pc.sun.w * 0.6, pc.sun.w, length(toCam));
+}
+
 // linear color of the surface with distance fog, towards the sky at the horizon
 vec3 applyFog(vec3 color, vec3 toCam, vec3 sunDir) {
-	float fog = smoothstep(60.0, 100.0, length(toCam));
+	float fog = fogAmount(toCam);
 	return mix(color, skyGradient(normalize(-toCam), sunDir), fog);
 }
 

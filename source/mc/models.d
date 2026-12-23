@@ -36,7 +36,7 @@ enum int maxModelBoxes = 20;
 enum uint connectWest = 1, connectEast = 2, connectNorth = 4, connectSouth = 8, connectUp = 16;
 
 bool hasModel(ubyte block) {
-	return (block >= Block.redstoneBlock && block <= Block.inverterOff) || (block >= Block.pistonDown && block <= Block.tntFlash);
+	return (block >= Block.redstoneBlock && block <= Block.inverterOff) || (block >= Block.pistonDown && block <= Block.stickyPistonHeadEast);
 }
 
 // can the player not walk through it
@@ -119,16 +119,22 @@ private void addTurned(ref Builder m, int facing, float x0, float y0, float z0, 
 }
 
 private void pistonModel(ref Builder m, ubyte block) {
-	enum float[3] body_ = [0.40f, 0.40f, 0.42f], band = [0.25f, 0.24f, 0.23f], plate = [0.68f, 0.50f, 0.27f], metal = [0.62f, 0.62f, 0.65f];
+	enum float[3] body_ = [0.40f, 0.40f, 0.42f], band = [0.25f, 0.24f, 0.23f], plate = [0.68f, 0.50f, 0.27f], metal = [0.62f, 0.62f, 0.65f], slime = [0.36f, 0.72f, 0.28f];
+	// the face of a sticky piston is green
+	float[3] face = isStickyPiston(block) ? slime : plate;
 	int f = pistonFacing(block);
 	if (isPistonHead(block)) {
-		addTurned(m, f, 0, 12, 0, 16, 16, 16, plate);
+		addTurned(m, f, 0, 12, 0, 16, 15, 16, plate);
+		addTurned(m, f, 0, 15, 0, 16, 16, 16, face);
 		addTurned(m, f, 6, -4, 6, 10, 12, 10, metal); // the rod reaches back into the base
 		return;
 	}
 	addTurned(m, f, 0, 0, 0, 16, 4, 16, band);
 	addTurned(m, f, 0, 4, 0, 16, 12, 16, body_);
-	if (isPiston(block)) addTurned(m, f, 0, 12, 0, 16, 16, 16, plate);
+	if (isPiston(block)) {
+		addTurned(m, f, 0, 12, 0, 16, 15, 16, plate);
+		addTurned(m, f, 0, 15, 0, 16, 16, 16, face);
+	}
 }
 
 private void doorModel(ref Builder m, ubyte block) {
@@ -182,7 +188,7 @@ int blockModel(ubyte block, uint connections, ref ModelBox[maxModelBoxes] boxes)
 	auto m = Builder(&boxes, 0);
 	enum float[3] stone = [0.42f, 0.42f, 0.44f];
 	enum float[3] wood = [0.45f, 0.31f, 0.15f];
-	if (block >= Block.pistonDown && block <= Block.pistonHeadEast) pistonModel(m, block);
+	if (isPistonBlock(block)) pistonModel(m, block);
 	else if (isDoor(block)) doorModel(m, block);
 	else if (isTnt(block)) tntModel(m, block);
 	else switch (block) {

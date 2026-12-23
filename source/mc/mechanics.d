@@ -47,8 +47,8 @@ bool extendPiston(ref World world, int x, int y, int z, ref Vector!Change change
 	for (int i = n; i >= 1; i--) {
 		put(changes, x + dx * (i + 1), y + dy * (i + 1), z + dz * (i + 1), world.getBlock(x + dx * i, y + dy * i, z + dz * i));
 	}
-	put(changes, x + dx, y + dy, z + dz, cast(ubyte) (Block.pistonHeadDown + f));
-	put(changes, x, y, z, cast(ubyte) (Block.pistonOnDown + f));
+	put(changes, x + dx, y + dy, z + dz, pistonBlock(PistonPart.head, f, isStickyPiston(piston)));
+	put(changes, x, y, z, pistonBlock(PistonPart.extended, f, isStickyPiston(piston)));
 	return true;
 }
 
@@ -57,8 +57,18 @@ void retractPiston(ref World world, int x, int y, int z, ref Vector!Change chang
 	if (!isPistonOn(piston)) return;
 	int f = pistonFacing(piston);
 	int hx = x + directions[f][0], hy = y + directions[f][1], hz = z + directions[f][2];
-	put(changes, x, y, z, cast(ubyte) (Block.pistonDown + f));
-	if (world.getBlock(hx, hy, hz) == Block.pistonHeadDown + f) put(changes, hx, hy, hz, Block.air);
+	bool sticky = isStickyPiston(piston);
+	put(changes, x, y, z, pistonBlock(PistonPart.base, f, sticky));
+	if (world.getBlock(hx, hy, hz) != pistonBlock(PistonPart.head, f, sticky)) return;
+	// a sticky piston pulls the block in front of its head back
+	int fx = hx + directions[f][0], fy = hy + directions[f][1], fz = hz + directions[f][2];
+	ubyte front = world.getBlock(fx, fy, fz);
+	if (sticky && fy >= 0 && fy < chunkHeight && pushable(front) && !breaksWhenPushed(front)) {
+		put(changes, hx, hy, hz, front);
+		put(changes, fx, fy, fz, Block.air);
+	} else {
+		put(changes, hx, hy, hz, Block.air);
+	}
 }
 
 // opens or closes both halves of the door that contains (x, y, z)
@@ -90,12 +100,12 @@ bool edit(ref World world, int x, int y, int z, ubyte block, ref Vector!Change c
 	if (isPistonOn(old) && !isPistonOn(block)) {
 		int f = pistonFacing(old);
 		int hx = x + directions[f][0], hy = y + directions[f][1], hz = z + directions[f][2];
-		if (world.getBlock(hx, hy, hz) == Block.pistonHeadDown + f) put(changes, hx, hy, hz, Block.air);
+		if (world.getBlock(hx, hy, hz) == pistonBlock(PistonPart.head, f, isStickyPiston(old))) put(changes, hx, hy, hz, Block.air);
 	}
 	if (isPistonHead(old) && !isPistonHead(block)) {
 		int f = pistonFacing(old);
 		int bx = x - directions[f][0], by = y - directions[f][1], bz = z - directions[f][2];
-		if (world.getBlock(bx, by, bz) == Block.pistonOnDown + f) put(changes, bx, by, bz, Block.air);
+		if (world.getBlock(bx, by, bz) == pistonBlock(PistonPart.extended, f, isStickyPiston(old))) put(changes, bx, by, bz, Block.air);
 	}
 	// add the other half of a new door
 	if (isDoor(block) && !doorUpper(block) && !isDoor(old)) put(changes, x, y + 1, z, makeDoor(doorFacing(block), doorOpen(block), true));

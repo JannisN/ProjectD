@@ -5,7 +5,7 @@ module mc.redstone;
 //  - sources:   redstone block (always), lever (when on), inverter (when on)
 //  - wire:      gets strength 15 next to a source, every wire block passes on strength - 1 to adjacent wires
 //  - lamp:      lit when a source or a wire with strength > 0 is adjacent
-//  - piston:    extends when powered (not through its front), retracts when not
+//  - piston:    extends when powered (not through its front), retracts when not (sticky ones pull a block along)
 //  - door:      opens when power arrives and closes when it goes away, it can also be used by hand
 //  - tnt:       is lit by power
 //  - inverter:  looks at the block below it. It is on (powers all sides except the block below) as long as

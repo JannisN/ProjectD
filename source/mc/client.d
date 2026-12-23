@@ -2,7 +2,8 @@ module mc.client;
 
 // Graphical client. Configure with environment variables:
 //   MC_HOST (default localhost), MC_PORT (default 25565), MC_NAME (default player),
-//   MC_RENDERER = raster | pathtrace (default raster), MC_NO_RT=1 (never use ray tracing), MC_VALIDATION=1
+//   MC_RENDERER = raster | pathtrace (default raster), MC_NO_RT=1 (never use ray tracing), MC_VALIDATION=1,
+//   MC_DISTANCE (render distance in chunks, 2 to 16, default 6, /distance changes it while playing)
 // Controls: WASD move, mouse look, space jump (fly up), shift fly down, F toggle flying, left click break,
 //   right click place (or use a lever or door, with shift place against it), middle click pick block,
 //   1-9 / mouse wheel select in the hotbar, E inventory, enter chat, / command, V toggle anti aliasing,
@@ -20,6 +21,7 @@ import mc.models : hasCollision;
 import mc.protocol;
 import mc.net;
 import mc.client_net;
+import mc.entity;
 import mc.mesh;
 import mc.vmath;
 import mc.renderer;
@@ -109,6 +111,7 @@ struct App {
 	bool waitForRelease; // a click that closed a menu does not break or place
 	float cursorX = 0, cursorY = 0; // in framebuffer pixels
 	float knockX = 0, knockZ = 0; // speed from explosions
+	int renderDistance = defaultViewDistance; // in chunks
 	bool mouseGrabbed;
 	double lastMouseX, lastMouseY;
 	bool haveMouse;
@@ -142,6 +145,7 @@ struct App {
 		auto host = envString("MC_HOST", "localhost");
 		ushort port = cast(ushort) envInt("MC_PORT", defaultPort);
 		auto name = envString("MC_NAME", "player");
+		renderDistance = clampViewDistance(envInt("MC_DISTANCE", defaultViewDistance));
 		writeln("connecting to ", host, ":", port, " as ", name);
 		if (!net.connect(host, port, name)) {
 			writeln("could not connect to the server");
@@ -190,6 +194,7 @@ struct App {
 			}
 			if (net.welcomed && !spawned) {
 				spawned = true;
+				net.sendViewDistance(renderDistance);
 				pos = Vec3(net.spawnX, net.spawnY, net.spawnZ);
 				writeln("joined as player ", net.playerId);
 			}
@@ -203,6 +208,7 @@ struct App {
 				net.exploded = false;
 				knockBack(net.explosionX, net.explosionY, net.explosionZ);
 			}
+			net.animateEntities(dt);
 			handleInput(dt);
 			if (spawned) {
 				updatePhysics(dt);
@@ -285,13 +291,36 @@ struct App {
 				}
 				return;
 			}
+			if (cmd.name == "distance") {
+				float chunks;
+				if (cmd.count == 0) {
+					char[64] text;
+					int n = snprintf(text.ptr, text.length, "render distance: %d chunks", renderDistance);
+					note(text[0 .. n]);
+				} else if (cmd.count == 1 && parseNumber(cmd.args[0], chunks) && chunks >= minViewDistance && chunks <= maxViewDistance) {
+					setRenderDistance(cast(int) chunks);
+				} else {
+					note("usage: /distance <2-16>");
+				}
+				return;
+			}
 			if (cmd.name == "clear") {
 				net.chat.clear();
 				return;
 			}
-			if (cmd.name == "help") note("/fly  /aa  /scale <25-100>  /renderer raster|pathtrace  /clear");
+			if (cmd.name == "help") note("/fly  /aa  /scale <25-100>  /distance <2-16>  /renderer raster|pathtrace  /clear");
 		}
 		net.sendChat(line);
+	}
+
+	// the server sends what is missing, meshes that are too far are dropped in updateMeshes()
+	void setRenderDistance(int chunks) {
+		renderDistance = clampViewDistance(chunks);
+		net.sendViewDistance(renderDistance);
+		resetHistory = true;
+		char[64] text;
+		int n = snprintf(text.ptr, text.length, "render distance: %d chunks", renderDistance);
+		note(text[0 .. n]);
 	}
 
 	void note(const(char)[] text) {
@@ -351,7 +380,7 @@ struct App {
 
 	// takes the block that is looked at into the hand
 	void pickBlock(ubyte block) {
-		if (isPiston(block) || isPistonOn(block) || isPistonHead(block)) block = Block.pistonUp;
+		if (isPistonBlock(block)) block = isStickyPiston(block) ? Block.stickyPistonUp : Block.pistonUp;
 		else if (isDoor(block)) block = Block.doorSouth;
 		else if (isTnt(block)) block = Block.tnt;
 		else if (block == Block.leverOn) block = Block.leverOff;
@@ -372,12 +401,12 @@ struct App {
 	// pistons face the player, doors are on the near side of their block
 	ubyte oriented(ubyte block, Vec3 look) {
 		float ax = fabsf(look.x), ay = fabsf(look.y), az = fabsf(look.z);
-		if (block == Block.pistonUp) {
+		if (block == Block.pistonUp || block == Block.stickyPistonUp) {
 			int facing; // index into directions
 			if (ay >= ax && ay >= az) facing = look.y < 0 ? 1 : 0;
 			else if (az >= ax) facing = look.z < 0 ? 3 : 2;
 			else facing = look.x < 0 ? 5 : 4;
-			return cast(ubyte) (Block.pistonDown + facing);
+			return pistonBlock(PistonPart.base, facing, block == Block.stickyPistonUp);
 		}
 		if (block == Block.doorSouth) {
 			int direction = az >= ax ? (look.z < 0 ? 0 : 2) : (look.x > 0 ? 1 : 3);
@@ -389,7 +418,7 @@ struct App {
 	void placeSelected(int x, int y, int z, Vec3 look) {
 		if (y < 0 || y >= chunkHeight || isSolid(net.world.getBlock(x, y, z))) return; // only into air or water
 		ubyte block = oriented(hotbar[hotbarIndex], look);
-		if (hasCollision(block) && blockIntersectsPlayer(x, y, z)) return;
+		if (hasCollision(block) && (blockIntersectsPlayer(x, y, z) || blockIntersectsEntity(x, y, z))) return;
 		if (isDoor(block)) {
 			// needs room for the upper half
 			if (y + 1 >= chunkHeight) return;
@@ -524,6 +553,16 @@ struct App {
 		}
 	}
 
+	bool blockIntersectsEntity(int bx, int by, int bz) {
+		foreach (i; 0 .. net.entityCount) {
+			RemoteEntity* e = &net.entities[i];
+			const EntityType* type = &entityTypes[e.kind];
+			if (bx + 1 > e.x - type.radius && bx < e.x + type.radius && by + 1 > e.y && by < e.y + type.height
+					&& bz + 1 > e.z - type.radius && bz < e.z + type.radius) return true;
+		}
+		return false;
+	}
+
 	bool blockIntersectsPlayer(int bx, int by, int bz) {
 		return bx + 1 > pos.x - playerRadius && bx < pos.x + playerRadius
 			&& by + 1 > pos.y && by < pos.y + playerHeight
@@ -611,7 +650,7 @@ struct App {
 			if (c is null) continue;
 			int dx = c.cx - pcx, dz = c.cz - pcz;
 			int dist = (dx < 0 ? -dx : dx) > (dz < 0 ? -dz : dz) ? (dx < 0 ? -dx : dx) : (dz < 0 ? -dz : dz);
-			if (dist > viewDistance + 2) {
+			if (dist > renderDistance + 2) {
 				if (c.mesh !is null || c.waterMesh !is null) {
 					dropMeshes(c);
 					c.meshDirty = true;
@@ -653,10 +692,11 @@ struct App {
 		planes[2] = normalize(add(camera.up, mul(camera.forward, tanV)));
 		planes[3] = normalize(add(mul(camera.up, -1), mul(camera.forward, tanV)));
 		renderer.beginDrawList();
+		renderer.fogEnd = renderDistance * chunkSize + 4.0f; // hides where the world ends
 		foreach (c; net.world.table) {
 			if (c is null || (c.mesh is null && c.waterMesh is null)) continue;
 			int dx = c.cx - pcx, dz = c.cz - pcz;
-			if (dx < -viewDistance - 1 || dx > viewDistance + 1 || dz < -viewDistance - 1 || dz > viewDistance + 1) continue;
+			if (dx < -renderDistance - 1 || dx > renderDistance + 1 || dz < -renderDistance - 1 || dz > renderDistance + 1) continue;
 			if (!renderer.pathTracing) {
 				renderer.shadowList.add(cast(GpuMesh*) c.mesh);
 				// bounding sphere of the chunk
@@ -675,16 +715,21 @@ struct App {
 		}
 		playerBuilder.clear();
 		foreach (ref p; net.players) {
-			// light where the player stands
-			int px = cast(int) floorf(p.x), py = cast(int) floorf(p.y + 1), pz = cast(int) floorf(p.z);
-			int sky = 15, glow = 0;
-			Chunk* c = net.world.find(floorDiv(px, chunkSize), floorDiv(pz, chunkSize));
-			if (c !is null && py >= 0 && py < chunkHeight) {
-				ubyte l = c.light[blockIndex(floorMod(px, chunkSize), py, floorMod(pz, chunkSize))];
-				sky = l >> 4;
-				glow = l & 15;
-			}
+			int sky, glow;
+			lightAt(p.x, p.y + 1, p.z, sky, glow);
 			meshPlayer(playerBuilder, p.x, p.y, p.z, p.yaw, p.id, sky, glow);
+		}
+		// entities within the render distance
+		float range = renderDistance * chunkSize;
+		bool moving;
+		foreach (i; 0 .. net.entityCount) {
+			RemoteEntity* e = &net.entities[i];
+			float ex = e.x - pos.x, ez = e.z - pos.z;
+			if (ex * ex + ez * ez > range * range) continue;
+			int sky, glow;
+			lightAt(e.x, e.y + 1, e.z, sky, glow);
+			meshEntity(playerBuilder, e.kind, e.look, e.x, e.y, e.z, e.yaw, e.phase, e.swing, sky, glow);
+			moving = true;
 		}
 		renderer.setPlayers(playerBuilder.slice());
 
@@ -695,12 +740,25 @@ struct App {
 		net.worldChanged = false;
 		changeTimer -= frameDelta;
 		uint maxHistory = 64;
-		if (net.players.length > 0) maxHistory = 16;
+		if (net.players.length > 0 || moving) maxHistory = 16;
 		if (changeTimer > 0) maxHistory = 6;
 		bool reset = resetHistory;
 		resetHistory = false;
 		updateHud(w, h, camera);
 		renderer.render(camera, sun, reset, maxHistory, net.time);
+	}
+
+	// the light of the voxel at a position (0..15)
+	void lightAt(float x, float y, float z, ref int sky, ref int glow) {
+		int px = cast(int) floorf(x), py = cast(int) floorf(y), pz = cast(int) floorf(z);
+		sky = 15;
+		glow = 0;
+		Chunk* c = net.world.find(floorDiv(px, chunkSize), floorDiv(pz, chunkSize));
+		if (c !is null && py >= 0 && py < chunkHeight) {
+			ubyte l = c.light[blockIndex(floorMod(px, chunkSize), py, floorMod(pz, chunkSize))];
+			sky = l >> 4;
+			glow = l & 15;
+		}
 	}
 
 	void updateHud(int width, int height, ref Camera camera) {

@@ -3,6 +3,8 @@ module mc.server_commands;
 // The commands that the server executes. Anyone who is connected can use them,
 // MC_COMMANDS=0 turns off the ones that change the world.
 
+import mc.entity;
+import core.stdc.math : sinf, cosf;
 import functions;
 import utils;
 import mc.world;
@@ -43,7 +45,7 @@ private float surface(ref Server server, int x, int z) {
 void runCommand(ref Server server, ServerClient* c, const(char)[] line) {
 	Command cmd = parseCommand(line);
 	auto name = cmd.name;
-	bool changes = name == "time" || name == "tp" || name == "spawn" || name == "setblock" || name == "fill";
+	bool changes = name == "time" || name == "tp" || name == "spawn" || name == "setblock" || name == "fill" || name == "summon";
 	// asking for the time changes nothing
 	if (name == "time" && cmd.count == 0) changes = false;
 	if (changes && !server.commandsAllowed) {
@@ -56,10 +58,12 @@ void runCommand(ref Server server, ServerClient* c, const(char)[] line) {
 	}
 
 	if (name == "help") {
-		reply(c, "/list  /seed  /time [day|noon|night|midnight|0-300]  /spawn");
+		reply(c, "/list  /seed  /time [day|noon|night|midnight|seconds]  /spawn");
 		reply(c, "/tp <player>  /tp <x> <z>  /tp <x> <y> <z>  (~ is your position)");
 		reply(c, "/setblock <x> <y> <z> <block>  /fill <from x y z> <to x y z> <block>");
-		reply(c, "/locate <watchtower|cabin|village>");
+		reply(c, "/locate <watchtower|cabin|village|dungeon>  /summon <human>");
+	} else if (name == "summon") {
+		summon(server, c, cmd);
 	} else if (name == "list") {
 		foreach (o; server.clients) {
 			if (o !is null && o.joined) reply(c, "%.*s at %d %d %d", cast(int) o.name.length, o.name[].ptr, cast(int) o.x, cast(int) o.y, cast(int) o.z);
@@ -91,6 +95,20 @@ void runCommand(ref Server server, ServerClient* c, const(char)[] line) {
 	} else {
 		reply(c, "unknown command /%.*s, try /help", cast(int) name.length, name.ptr);
 	}
+}
+
+private void summon(ref Server server, ServerClient* c, ref const Command cmd) {
+	int kind = -1;
+	foreach (i; 0 .. EntityKind.count) {
+		if (cmd.count == 1 && entityTypes[i].name == cmd.args[0]) kind = i;
+	}
+	if (kind < 0) {
+		reply(c, "usage: /summon <human>");
+		return;
+	}
+	// two blocks in front of the player
+	float x = c.x - sinf(c.yaw) * 2, z = c.z - cosf(c.yaw) * 2;
+	reply(c, server.summon(cast(ubyte) kind, x, c.y, z) ? "summoned" : "there are too many entities");
 }
 
 private void setTime(ref Server server, ServerClient* c, ref const Command cmd) {
@@ -184,7 +202,7 @@ private void locate(ref Server server, ServerClient* c, ref const Command cmd) {
 		if (cmd.count == 1 && structures[s].name == cmd.args[0]) which = s;
 	}
 	if (which < 0) {
-		reply(c, "usage: /locate <watchtower|cabin|village>");
+		reply(c, "usage: /locate <watchtower|cabin|village|dungeon>");
 		return;
 	}
 	int spacing = structures[which].spacing;
