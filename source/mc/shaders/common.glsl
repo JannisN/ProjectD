@@ -49,31 +49,4 @@ vec3 rayDirection(vec2 pixelPos) {
 	return normalize(frame.forward.xyz + frame.right.xyz * (ndc.x * frame.forward.w * frame.right.w) - frame.up.xyz * (ndc.y * frame.forward.w));
 }
 
-// ---- sky and lights (the sun position comes from the time of day) ----
-
-float dayFactor(vec3 sunDir) {
-	return smoothstep(-0.12, 0.2, sunDir.y);
-}
-
-vec3 skyColor(vec3 dir, vec3 sunDir) {
-	float t = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-	float day = dayFactor(sunDir);
-	vec3 dayColor = mix(vec3(0.75, 0.85, 0.95), vec3(0.25, 0.45, 0.85), pow(t, 0.7));
-	vec3 nightColor = mix(vec3(0.02, 0.03, 0.06), vec3(0.004, 0.008, 0.025), pow(t, 0.7));
-	vec3 color = mix(nightColor, dayColor, day);
-	// red glow around the sun when it is low
-	float low = 1.0 - smoothstep(0.0, 0.45, abs(sunDir.y));
-	color += vec3(1.0, 0.45, 0.15) * pow(max(dot(dir, sunDir), 0.0), 6.0) * low * 0.6 * smoothstep(-0.2, 0.1, sunDir.y);
-	return color;
-}
-
-// the main light is the sun during the day and a dim moon at night
-vec3 mainLightDirection(vec3 sunDir) {
-	return sunDir.y >= 0.0 ? sunDir : -sunDir;
-}
-vec3 mainLightColor(vec3 sunDir) {
-	float sun = smoothstep(0.0, 0.2, sunDir.y);
-	float moon = smoothstep(0.0, 0.2, -sunDir.y);
-	vec3 sunColor = mix(vec3(3.0, 1.9, 1.1), vec3(3.0, 2.85, 2.6), smoothstep(0.0, 0.5, sunDir.y));
-	return sunColor * sun + vec3(0.25, 0.32, 0.5) * moon * 0.5;
-}
+#include "sky.glsl"

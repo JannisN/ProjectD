@@ -1,0 +1,124 @@
+module mc.mechanics;
+
+// What pistons, doors and tnt do to the world. The functions only compute the changes, the caller applies
+// them in the order given (server.d), so this can be used and tested on its own.
+
+import functions;
+import utils;
+import mc.world;
+import mc.redstone : Change;
+
+enum int pushLimit = 12; // blocks a piston can move
+enum float blastRadius = 3.6f;
+
+private void put(ref Vector!Change changes, int x, int y, int z, ubyte block) {
+	changes.resize(changes.length + 1);
+	changes[changes.length - 1] = Change(x, y, z, block);
+}
+
+// is moved along by a piston
+private bool pushable(ubyte b) {
+	if (b == Block.lamp || b == Block.redstoneBlock || b == Block.redstoneLampOff || b == Block.redstoneLampOn || b == Block.tnt || isPiston(b)) return true;
+	return isOpaqueCube(b);
+}
+
+// is in the way of nothing: it is replaced when something is pushed into its place
+private bool breaksWhenPushed(ubyte b) {
+	return b == Block.air || b == Block.water || (b >= Block.leverOff && b <= Block.wireOn) || b == Block.inverterOn || b == Block.inverterOff;
+}
+
+// extends the retracted piston at (x, y, z), false if something is in the way
+bool extendPiston(ref World world, int x, int y, int z, ref Vector!Change changes) {
+	ubyte piston = world.getBlock(x, y, z);
+	if (!isPiston(piston)) return false;
+	int f = pistonFacing(piston);
+	int dx = directions[f][0], dy = directions[f][1], dz = directions[f][2];
+	// how many blocks are in a row in front of the piston
+	int n = 0;
+	while (true) {
+		int cx = x + dx * (n + 1), cy = y + dy * (n + 1), cz = z + dz * (n + 1);
+		if (cy < 0 || cy >= chunkHeight) return false;
+		ubyte b = world.getBlock(cx, cy, cz);
+		if (breaksWhenPushed(b)) break;
+		if (!pushable(b) || n == pushLimit) return false;
+		n++;
+	}
+	// the farthest block moves first
+	for (int i = n; i >= 1; i--) {
+		put(changes, x + dx * (i + 1), y + dy * (i + 1), z + dz * (i + 1), world.getBlock(x + dx * i, y + dy * i, z + dz * i));
+	}
+	put(changes, x + dx, y + dy, z + dz, cast(ubyte) (Block.pistonHeadDown + f));
+	put(changes, x, y, z, cast(ubyte) (Block.pistonOnDown + f));
+	return true;
+}
+
+void retractPiston(ref World world, int x, int y, int z, ref Vector!Change changes) {
+	ubyte piston = world.getBlock(x, y, z);
+	if (!isPistonOn(piston)) return;
+	int f = pistonFacing(piston);
+	int hx = x + directions[f][0], hy = y + directions[f][1], hz = z + directions[f][2];
+	put(changes, x, y, z, cast(ubyte) (Block.pistonDown + f));
+	if (world.getBlock(hx, hy, hz) == Block.pistonHeadDown + f) put(changes, hx, hy, hz, Block.air);
+}
+
+// opens or closes both halves of the door that contains (x, y, z)
+void setDoor(ref World world, int x, int y, int z, bool open, ref Vector!Change changes) {
+	ubyte b = world.getBlock(x, y, z);
+	if (!isDoor(b) || doorOpen(b) == open) return;
+	int lower = doorUpper(b) ? y - 1 : y;
+	foreach (half; 0 .. 2) {
+		ubyte h = world.getBlock(x, lower + half, z);
+		if (isDoor(h)) put(changes, x, lower + half, z, makeDoor(doorFacing(h), open, half == 1));
+	}
+}
+
+// Everything that changing one block causes: the other half of a door or piston appears or disappears.
+// false: the block cannot be placed there
+bool edit(ref World world, int x, int y, int z, ubyte block, ref Vector!Change changes) {
+	ubyte old = world.getBlock(x, y, z);
+	if (isDoor(block) && !doorUpper(block) && !isDoor(old)) {
+		if (y + 1 >= chunkHeight) return false;
+		ubyte above = world.getBlock(x, y + 1, z);
+		if (above != Block.air && above != Block.water) return false;
+	}
+	put(changes, x, y, z, block);
+	// remove what belonged to the old block
+	if (isDoor(old) && !isDoor(block)) {
+		int other = doorUpper(old) ? y - 1 : y + 1;
+		if (isDoor(world.getBlock(x, other, z))) put(changes, x, other, z, Block.air);
+	}
+	if (isPistonOn(old) && !isPistonOn(block)) {
+		int f = pistonFacing(old);
+		int hx = x + directions[f][0], hy = y + directions[f][1], hz = z + directions[f][2];
+		if (world.getBlock(hx, hy, hz) == Block.pistonHeadDown + f) put(changes, hx, hy, hz, Block.air);
+	}
+	if (isPistonHead(old) && !isPistonHead(block)) {
+		int f = pistonFacing(old);
+		int bx = x - directions[f][0], by = y - directions[f][1], bz = z - directions[f][2];
+		if (world.getBlock(bx, by, bz) == Block.pistonOnDown + f) put(changes, bx, by, bz, Block.air);
+	}
+	// add the other half of a new door
+	if (isDoor(block) && !doorUpper(block) && !isDoor(old)) put(changes, x, y + 1, z, makeDoor(doorFacing(block), doorOpen(block), true));
+	return true;
+}
+
+// Destroys what is around the tnt at (x, y, z). Water and the bottom of the world stay, other tnt is
+// returned in chain: it gets lit instead. Other halves of doors and pistons are handled by edit()
+void explode(ref World world, int x, int y, int z, ref Vector!Change destroyed, ref Vector!Change chain) {
+	int r = cast(int) blastRadius + 1;
+	foreach (dy; -r .. r + 1) {
+		foreach (dz; -r .. r + 1) {
+			foreach (dx; -r .. r + 1) {
+				int bx = x + dx, by = y + dy, bz = z + dz;
+				if (by < 1 || by >= chunkHeight) continue;
+				// a ragged edge
+				float limit = blastRadius - (hash2(bx * 31 + by, bz, 99) % 100) / 120.0f;
+				if (dx * dx + dy * dy + dz * dz > limit * limit) continue;
+				ubyte b = world.getBlock(bx, by, bz);
+				if (b == Block.air || b == Block.water) continue;
+				if (b == Block.tnt) put(chain, bx, by, bz, b);
+				else put(destroyed, bx, by, bz, Block.air);
+			}
+		}
+	}
+}

@@ -7,6 +7,7 @@ import utils;
 import mc.world;
 import mc.protocol;
 import mc.net;
+import mc.chat;
 
 struct RemotePlayer {
 	uint id;
@@ -27,6 +28,12 @@ struct GameClient {
 	String disconnectReason;
 	uint chunksReceived;
 	uint blockUpdates;
+	ChatLog chat;
+	double uptime = 0; // seconds since the start, the age of the chat lines
+	bool teleported; // set by the server, the program moves the player and resets this
+	float teleportX = 0, teleportY = 0, teleportZ = 0;
+	bool exploded; // set by the server, the program resets it
+	float explosionX = 0, explosionY = 0, explosionZ = 0;
 	bool worldChanged; // set whenever a chunk or block changed, the renderer resets this
 
 	@disable this(ref return scope GameClient rhs);
@@ -109,10 +116,8 @@ struct GameClient {
 				if (decompressChunk(r.rest(), *c)) {
 					c.meshDirty = true;
 					// neighbours must hide/show faces at the border
-					world.markDirty(cx - 1, cz);
-					world.markDirty(cx + 1, cz);
-					world.markDirty(cx, cz - 1);
-					world.markDirty(cx, cz + 1);
+					// (light crosses the borders, also diagonally)
+					world.markNeighbours(cx, cz);
 					chunksReceived++;
 					worldChanged = true;
 				}
@@ -156,6 +161,31 @@ struct GameClient {
 				}
 				break;
 			}
+			case MsgType.chatMessage: {
+				auto text = r.str();
+				if (r.ok) chat.add(text, uptime);
+				break;
+			}
+			case MsgType.explosion: {
+				float x = r.f32(), y = r.f32(), z = r.f32();
+				if (r.ok) {
+					explosionX = x;
+					explosionY = y;
+					explosionZ = z;
+					exploded = true;
+				}
+				break;
+			}
+			case MsgType.teleport: {
+				float x = r.f32(), y = r.f32(), z = r.f32();
+				if (r.ok) {
+					teleportX = x;
+					teleportY = y;
+					teleportZ = z;
+					teleported = true;
+				}
+				break;
+			}
 			case MsgType.disconnect:
 				disconnectReason = String(cast(char[]) r.str());
 				connection.close();
@@ -163,6 +193,11 @@ struct GameClient {
 			default:
 				break;
 		}
+	}
+
+	void sendChat(const(char)[] text) {
+		if (!connected || text.length == 0) return;
+		connection.send(MsgType.chat, (ref Writer w) { w.str(text); });
 	}
 
 	void sendPosition(float x, float y, float z, float yaw, float pitch) {

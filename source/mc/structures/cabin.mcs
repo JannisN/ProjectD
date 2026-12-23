@@ -1,0 +1,72 @@
+# a small house, the lever inside switches the lamp on
+# format: see README.md in this folder
+mcstructure 1
+spacing 64
+chance 40
+salt 3243
+foundation cobblestone
+
+block P planks
+block W wood
+block l leverOff
+block w wireOff
+block R redstoneLampOff
+
+# floor
+layer
+WPPPPPW
+PPPPPPP
+PPPPPPP
+PPPPPPP
+PPPPPPP
+PPPPPPP
+WPPPPPW
+
+# walls with the door
+layer
+WPP.PPW
+P.....P
+P.....P
+P.....P
+P.....P
+PlwwwRP
+WPPPPPW
+
+# windows
+layer
+WPP.PPW
+P.....P
+.......
+P.....P
+.......
+P.....P
+WP...PW
+
+# top of the walls
+layer
+WPPPPPW
+P.....P
+P.....P
+P.....P
+P.....P
+P.....P
+WPPPPPW
+
+# roof
+layer
+WWWWWWW
+PPPPPPP
+PPPPPPP
+PPPPPPP
+PPPPPPP
+PPPPPPP
+WWWWWWW
+
+layer
+_______
+_PPPPP_
+_PPPPP_
+_PPPPP_
+_PPPPP_
+_PPPPP_
+_______

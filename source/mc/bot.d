@@ -27,6 +27,7 @@ int main() {
 	int placeX = 0, placeY = 0, placeZ = 0;
 	bool placed = false;
 	uint lastPlayers = 0;
+	const(char)[] chat = envString("MC_CHAT", "");
 	bool redstoneTest = envFlag("MC_REDSTONE");
 	double redstoneTimer = 0;
 	int stage = 0;
@@ -40,8 +41,8 @@ int main() {
 			float t = cast(float) total;
 			client.sendPosition(client.spawnX + t, client.spawnY, client.spawnZ, t, 0);
 			if (place && !placed && client.chunksReceived >= 9) {
-				placeX = 8;
-				placeZ = 8;
+				placeX = cast(int) client.spawnX;
+				placeZ = cast(int) client.spawnZ;
 				placeY = cast(int) client.spawnY + 2;
 				client.sendSetBlock(placeX, placeY, placeZ, Block.planks);
 				placed = true;
@@ -49,7 +50,7 @@ int main() {
 		}
 		if (redstoneTest && client.welcomed && client.chunksReceived >= 9) {
 			// lever - wire - wire - lamp in a row, then toggle the lever
-			int bx = 8, by = cast(int) client.spawnY + 1, bz = 8;
+			int bx = cast(int) client.spawnX, by = cast(int) client.spawnY + 1, bz = cast(int) client.spawnZ;
 			redstoneTimer += dt;
 			if (stage == 0) {
 				client.sendSetBlock(bx, by, bz, Block.leverOff);
@@ -73,11 +74,30 @@ int main() {
 				stage = 4;
 			}
 		}
+		// MC_CHAT: lines separated by ;, sent once the world has arrived
+		if (chat.length > 0 && client.welcomed && client.chunksReceived >= 9) {
+			size_t start = 0;
+			foreach (i; 0 .. chat.length + 1) {
+				if (i == chat.length || chat[i] == ';') {
+					client.sendChat(chat[start .. i]);
+					start = i + 1;
+				}
+			}
+			chat = null;
+		}
+		if (client.teleported) {
+			client.teleported = false;
+			writeln("teleported to ", client.teleportX, " ", client.teleportY, " ", client.teleportZ);
+		}
 		sleepMs(5);
+	}
+	foreach_reverse (i; 0 .. client.chat.count()) {
+		double when;
+		writeln("chat: ", client.chat.get(i, when));
 	}
 	writeln("bot ", name, ": id=", client.playerId, " connected=", client.connected, " chunks=", client.chunksReceived,
 		" blockUpdates=", client.blockUpdates, " others=", client.players.length, " time=", client.time,
-		" spawnY=", client.spawnY, " block(8,spawn+2,8)=", client.world.getBlock(8, cast(int) client.spawnY + 2, 8), " block under spawn=", client.world.getBlock(8, cast(int) client.spawnY - 1, 8));
+		" spawnY=", client.spawnY, " block(8,spawn+2,8)=", client.world.getBlock(cast(int) client.spawnX, cast(int) client.spawnY + 2, cast(int) client.spawnZ), " block under spawn=", client.world.getBlock(cast(int) client.spawnX, cast(int) client.spawnY - 1, cast(int) client.spawnZ));
 	foreach (ref p; client.players) {
 		writeln("  sees ", p.name[], " id=", p.id, " x=", p.x);
 	}

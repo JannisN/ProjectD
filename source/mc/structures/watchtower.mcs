@@ -1,0 +1,98 @@
+# a tower with a spiral staircase and a light on top
+# format: see README.md in this folder
+mcstructure 1
+spacing 96
+chance 45
+salt 1806
+foundation cobblestone
+
+block C cobblestone
+block L lamp
+
+# floor
+layer
+CCCCC
+CCCCC
+CCCCC
+CCCCC
+CCCCC
+
+# 1: door, first step
+layer
+CC.CC
+C...C
+CCC.C
+C...C
+CCCCC
+
+# 2
+layer
+CC.CC
+C...C
+C.C.C
+CC..C
+CCCCC
+
+# 3
+layer
+CCCCC
+C...C
+..C..
+C.C.C
+CCCCC
+
+# 4
+layer
+CCCCC
+C...C
+C.C.C
+C..CC
+CC.CC
+
+# 5
+layer
+CCCCC
+C...C
+C.CCC
+C...C
+CCCCC
+
+# 6
+layer
+CC.CC
+C..CC
+..C..
+C...C
+CC.CC
+
+# 7
+layer
+CCCCC
+C.C.C
+C.C.C
+C...C
+CCCCC
+
+# 8: platform with the opening of the stairs
+layer
+CCCCC
+CC..C
+CCC.C
+CCCCC
+CCCCC
+
+# 9: battlements and the post of the lamp
+layer
+C.C.C
+.....
+C.C.C
+.....
+C.C.C
+
+# 10: lamp
+layer
+.....
+.....
+..L..
+.....
+.....

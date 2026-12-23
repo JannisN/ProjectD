@@ -1,10 +1,11 @@
 module mc.world;
 
-// Blocks, chunks, terrain generation and the world container. Used by server and client.
+// Blocks, chunks and the world container. Used by server and client.
 
 import functions;
 import utils;
-import core.stdc.math : floorf, sqrtf, fabsf;
+import mc.models : hasModel, hasCollision, selectionBounds;
+import core.stdc.math : floorf, fabsf;
 import core.stdc.string : memset;
 
 enum int chunkSize = 16; // x and z
@@ -32,51 +33,140 @@ enum Block : ubyte {
 	redstoneLampOn, // lit when powered
 	inverterOn, // powered output (to all sides except below) while the block below is not powered
 	inverterOff,
+	// (new blocks go at the end, the ids are stored in world files)
+	water, // not solid, see through
+	snow,
+	cobblestone,
+	// pistons: retracted, extended and the head, by the direction they push to
+	pistonDown, pistonUp, pistonNorth, pistonSouth, pistonWest, pistonEast,
+	pistonOnDown, pistonOnUp, pistonOnNorth, pistonOnSouth, pistonOnWest, pistonOnEast,
+	pistonHeadDown, pistonHeadUp, pistonHeadNorth, pistonHeadSouth, pistonHeadWest, pistonHeadEast,
+	// doors: two blocks high. The name says on which side of the block the closed door is
+	doorNorth, doorNorthUpper, doorNorthOpen, doorNorthOpenUpper,
+	doorEast, doorEastUpper, doorEastOpen, doorEastOpenUpper,
+	doorSouth, doorSouthUpper, doorSouthOpen, doorSouthOpenUpper,
+	doorWest, doorWestUpper, doorWestOpen, doorWestOpenUpper,
+	tnt, tntPrimed, tntFlash, // a lit fuse alternates between the last two
 	count // keep last
 }
 
+// it can be aimed at and broken
 bool isSolid(ubyte block) {
-	return block != Block.air;
+	return block != Block.air && block != Block.water;
+}
+
+// fills its whole voxel: hides the faces of its neighbours
+bool isOpaqueCube(ubyte block) {
+	return block != Block.air && block != Block.water && !hasModel(block);
+}
+
+// stops light completely (leaves let a little through)
+bool blocksLight(ubyte block) {
+	if (block == Block.leaves) return false;
+	return isOpaqueCube(block) || isPiston(block) || isTnt(block) || block == Block.redstoneBlock || block == Block.redstoneLampOff || block == Block.redstoneLampOn;
+}
+
+// light level that a block sends out, 0..15
+ubyte lightEmission(ubyte block) {
+	switch (block) {
+		case Block.lamp, Block.redstoneLampOn: return 15;
+		case Block.inverterOn: return 7;
+		default: return 0;
+	}
+}
+
+// directions of pistons: down, up, north, south, west, east
+static immutable int[3][6] directions = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]];
+
+bool isPiston(ubyte b) { return b >= Block.pistonDown && b <= Block.pistonEast; }
+bool isPistonOn(ubyte b) { return b >= Block.pistonOnDown && b <= Block.pistonOnEast; }
+bool isPistonHead(ubyte b) { return b >= Block.pistonHeadDown && b <= Block.pistonHeadEast; }
+// of any of the three piston blocks
+int pistonFacing(ubyte b) { return (b - Block.pistonDown) % 6; }
+
+bool isDoor(ubyte b) { return b >= Block.doorNorth && b <= Block.doorWestOpenUpper; }
+// 0 north, 1 east, 2 south, 3 west: the side of the closed door
+int doorFacing(ubyte b) { return (b - Block.doorNorth) / 4; }
+bool doorOpen(ubyte b) { return ((b - Block.doorNorth) & 2) != 0; }
+bool doorUpper(ubyte b) { return ((b - Block.doorNorth) & 1) != 0; }
+ubyte makeDoor(int facing, bool open, bool upper) {
+	return cast(ubyte) (Block.doorNorth + facing * 4 + (open ? 2 : 0) + (upper ? 1 : 0));
+}
+
+bool isTnt(ubyte b) { return b >= Block.tnt && b <= Block.tntFlash; }
+
+// the block after turning it by quarter turns (north to east), for rotated structures
+ubyte rotateBlock(ubyte b, int turns) {
+	if (turns == 0) return b;
+	if (isDoor(b)) return makeDoor((doorFacing(b) + turns) & 3, doorOpen(b), doorUpper(b));
+	if (b >= Block.pistonDown && b <= Block.pistonHeadEast) {
+		static immutable int[4] clockwise = [2, 5, 3, 4]; // north, east, south, west
+		int facing = pistonFacing(b);
+		foreach (i; 0 .. 4) {
+			if (clockwise[i] == facing) return cast(ubyte) (b - facing + clockwise[(i + turns) & 3]);
+		}
+	}
+	return b;
 }
 
 // albedo of the blocks, for emissive blocks the color of the emission
-static immutable float[3][Block.count] blockColors = [
-	[0.0f, 0.0f, 0.0f], // air
-	[0.30f, 0.65f, 0.20f], // grass
-	[0.45f, 0.30f, 0.17f], // dirt
-	[0.50f, 0.50f, 0.52f], // stone
-	[0.40f, 0.27f, 0.12f], // wood
-	[0.15f, 0.45f, 0.12f], // leaves
-	[0.85f, 0.80f, 0.55f], // sand
-	[0.75f, 0.58f, 0.33f], // planks
-	[1.00f, 0.82f, 0.50f], // lamp
-	[0.65f, 0.05f, 0.05f], // redstone block
-	[0.35f, 0.30f, 0.25f], // lever off
-	[0.25f, 0.80f, 0.20f], // lever on
-	[0.28f, 0.06f, 0.06f], // wire off
-	[0.55f, 0.03f, 0.02f], // wire on
-	[0.40f, 0.33f, 0.22f], // redstone lamp off
-	[1.00f, 0.78f, 0.45f], // redstone lamp on
-	[0.55f, 0.04f, 0.02f], // inverter on
-	[0.30f, 0.12f, 0.12f], // inverter off
-];
+private float[3][Block.count] makeColors() {
+	float[3][Block.count] c;
+	foreach (ref e; c) e = [0.6f, 0.45f, 0.25f]; // wooden things: pistons and doors
+	c[Block.air] = [0.0f, 0.0f, 0.0f];
+	c[Block.grass] = [0.30f, 0.65f, 0.20f];
+	c[Block.dirt] = [0.45f, 0.30f, 0.17f];
+	c[Block.stone] = [0.50f, 0.50f, 0.52f];
+	c[Block.wood] = [0.40f, 0.27f, 0.12f];
+	c[Block.leaves] = [0.15f, 0.45f, 0.12f];
+	c[Block.sand] = [0.85f, 0.80f, 0.55f];
+	c[Block.planks] = [0.75f, 0.58f, 0.33f];
+	c[Block.lamp] = [1.00f, 0.82f, 0.50f];
+	c[Block.redstoneBlock] = [0.65f, 0.05f, 0.05f];
+	c[Block.leverOff] = [0.35f, 0.30f, 0.25f];
+	c[Block.leverOn] = [0.25f, 0.80f, 0.20f];
+	c[Block.wireOff] = [0.28f, 0.06f, 0.06f];
+	c[Block.wireOn] = [0.55f, 0.03f, 0.02f];
+	c[Block.redstoneLampOff] = [0.40f, 0.33f, 0.22f];
+	c[Block.redstoneLampOn] = [1.00f, 0.78f, 0.45f];
+	c[Block.inverterOn] = [0.55f, 0.04f, 0.02f];
+	c[Block.inverterOff] = [0.30f, 0.12f, 0.12f];
+	c[Block.water] = [0.15f, 0.35f, 0.70f];
+	c[Block.snow] = [0.92f, 0.94f, 0.97f];
+	c[Block.cobblestone] = [0.42f, 0.42f, 0.42f];
+	c[Block.tnt] = [0.75f, 0.10f, 0.07f];
+	c[Block.tntPrimed] = [0.75f, 0.10f, 0.07f];
+	c[Block.tntFlash] = [0.95f, 0.95f, 0.95f];
+	return c;
+}
+static immutable float[3][Block.count] blockColors = makeColors();
 
-static immutable bool[Block.count] blockEmissive = [
-	false, false, false, false, false, false, false, false,
-	true, // lamp
-	false, // redstone block
-	false, true, // lever
-	false, true, // wire
-	false, true, // redstone lamp
-	true, false, // inverter
-];
+private bool[Block.count] makeEmissive() {
+	bool[Block.count] e;
+	e[Block.lamp] = e[Block.leverOn] = e[Block.wireOn] = e[Block.redstoneLampOn] = e[Block.inverterOn] = e[Block.tntFlash] = true;
+	return e;
+}
+static immutable bool[Block.count] blockEmissive = makeEmissive();
 
-static immutable string[Block.count] blockNames = ["air", "grass", "dirt", "stone", "wood", "leaves", "sand", "planks", "lamp",
-	"redstone block", "lever", "lever (on)", "redstone wire", "redstone wire (on)", "redstone lamp", "redstone lamp (on)", "inverter (on)", "inverter"];
+private string[Block.count] makeNames() {
+	string[Block.count] n;
+	static immutable string[21] simple = ["air", "grass", "dirt", "stone", "wood", "leaves", "sand", "planks", "lamp",
+		"redstone block", "lever", "lever (on)", "redstone wire", "redstone wire (on)", "redstone lamp", "redstone lamp (on)", "inverter (on)", "inverter",
+		"water", "snow", "cobblestone"];
+	foreach (i; 0 .. 21) n[i] = simple[i];
+	foreach (b; 21 .. cast(int) Block.count) {
+		ubyte u = cast(ubyte) b;
+		n[b] = isPiston(u) ? "piston" : isPistonOn(u) ? "piston (extended)" : isPistonHead(u) ? "piston head"
+			: isDoor(u) ? (doorOpen(u) ? "door (open)" : "door") : u == Block.tnt ? "tnt" : "tnt (lit)";
+	}
+	return n;
+}
+static immutable string[Block.count] blockNames = makeNames();
 
-// the blocks the player can choose from (always the "off" variant of redstone parts)
-static immutable ubyte[13] hotbarBlocks = [Block.grass, Block.dirt, Block.stone, Block.wood, Block.leaves, Block.sand, Block.planks, Block.lamp,
-	Block.redstoneBlock, Block.leverOff, Block.wireOff, Block.redstoneLampOff, Block.inverterOff];
+// what can be picked in the inventory, pistons and doors are turned when they are placed
+static immutable ubyte[19] itemBlocks = [Block.grass, Block.dirt, Block.stone, Block.cobblestone, Block.wood, Block.leaves, Block.sand,
+	Block.planks, Block.snow, Block.water, Block.lamp, Block.redstoneBlock, Block.leverOff, Block.wireOff, Block.redstoneLampOff,
+	Block.inverterOff, Block.pistonUp, Block.doorSouth, Block.tnt];
 
 int floorDiv(int a, int b) {
 	int q = a / b;
@@ -100,7 +190,10 @@ struct Chunk {
 	bool meshDirty = true;
 	// renderer data (client only), owned by the renderer
 	void* mesh;
+	void* waterMesh;
 	ubyte[chunkVolume] blocks;
+	// sky light << 4 | block light (client only, see light.d)
+	ubyte[chunkVolume] light;
 
 	ubyte get(int x, int y, int z) {
 		return blocks[blockIndex(x, y, z)];
@@ -110,7 +203,7 @@ struct Chunk {
 	}
 }
 
-// ---- terrain ----
+// ---- random numbers (the terrain generation is in terrain.d) ----
 
 uint hash2(int x, int z, uint seed) {
 	uint h = cast(uint) x * 374761393u + cast(uint) z * 668265263u + seed * 2246822519u;
@@ -118,83 +211,6 @@ uint hash2(int x, int z, uint seed) {
 	h = h ^ (h >> 16);
 	h *= 2654435761u;
 	return h ^ (h >> 15);
-}
-
-private float hashFloat(int x, int z, uint seed) {
-	return (hash2(x, z, seed) & 0xffffff) / cast(float) 0x1000000;
-}
-
-float valueNoise(float x, float z, uint seed) {
-	int x0 = cast(int) floorf(x);
-	int z0 = cast(int) floorf(z);
-	float fx = x - x0;
-	float fz = z - z0;
-	fx = fx * fx * (3 - 2 * fx);
-	fz = fz * fz * (3 - 2 * fz);
-	float a = hashFloat(x0, z0, seed);
-	float b = hashFloat(x0 + 1, z0, seed);
-	float c = hashFloat(x0, z0 + 1, seed);
-	float d = hashFloat(x0 + 1, z0 + 1, seed);
-	float top = a + (b - a) * fx;
-	float bottom = c + (d - c) * fx;
-	return top + (bottom - top) * fz;
-}
-
-int terrainHeight(int wx, int wz, uint seed) {
-	float amplitude = 1.0f;
-	float frequency = 1.0f / 48.0f;
-	float sum = 0;
-	float norm = 0;
-	foreach (octave; 0 .. 4) {
-		sum += amplitude * valueNoise(wx * frequency, wz * frequency, seed + octave * 101);
-		norm += amplitude;
-		amplitude *= 0.5f;
-		frequency *= 2.0f;
-	}
-	float n = sum / norm; // 0..1
-	int h = cast(int) (12 + n * 34);
-	if (h < 2) h = 2;
-	if (h > chunkHeight - 12) h = chunkHeight - 12;
-	return h;
-}
-
-void generateChunk(ref Chunk chunk, uint seed) {
-	memset(chunk.blocks.ptr, 0, chunkVolume);
-	foreach (z; 0 .. chunkSize) {
-		foreach (x; 0 .. chunkSize) {
-			int wx = chunk.cx * chunkSize + x;
-			int wz = chunk.cz * chunkSize + z;
-			int h = terrainHeight(wx, wz, seed);
-			foreach (y; 0 .. h + 1) {
-				ubyte b;
-				if (y == 0) b = Block.stone;
-				else if (y < h - 3) b = Block.stone;
-				else if (y < h) b = h <= seaLevel + 1 ? Block.sand : Block.dirt;
-				else b = h <= seaLevel + 1 ? Block.sand : Block.grass;
-				chunk.set(x, y, z, b);
-			}
-			// trees only inside of the chunk, so no neighbour chunk has to be changed
-			if (x >= 2 && x < chunkSize - 2 && z >= 2 && z < chunkSize - 2 && h > seaLevel + 1 && hash2(wx, wz, seed + 7) % 70 == 0) {
-				int trunk = 4 + hash2(wx, wz, seed + 9) % 2;
-				foreach (t; 1 .. trunk + 1) {
-					chunk.set(x, h + t, z, Block.wood);
-				}
-				int top = h + trunk;
-				foreach (dy; -2 .. 3) {
-					foreach (dz; -2 .. 3) {
-						foreach (dx; -2 .. 3) {
-							if (dx * dx + dy * dy + dz * dz > 5) continue;
-							int yy = top + dy;
-							if (yy >= chunkHeight) continue;
-							if (chunk.get(x + dx, yy, z + dz) == Block.air) {
-								chunk.set(x + dx, yy, z + dz, Block.leaves);
-							}
-						}
-					}
-				}
-			}
-		}
-	}
 }
 
 // ---- world ----
@@ -275,14 +291,26 @@ struct World {
 		if (c is null) return false;
 		int lx = floorMod(x, chunkSize);
 		int lz = floorMod(z, chunkSize);
+		ubyte old = c.get(lx, y, lz);
 		c.set(lx, y, lz, block);
 		markDirty(cx, cz);
+		// light reaches up to 15 blocks far
+		if (blocksLight(old) != blocksLight(block) || lightEmission(old) != lightEmission(block)
+				|| (old == Block.water) != (block == Block.water)) {
+			markNeighbours(cx, cz);
+			return true;
+		}
 		// the faces of the neighbours at the border change too
 		if (lx == 0) markDirty(cx - 1, cz);
 		if (lx == chunkSize - 1) markDirty(cx + 1, cz);
 		if (lz == 0) markDirty(cx, cz - 1);
 		if (lz == chunkSize - 1) markDirty(cx, cz + 1);
 		return true;
+	}
+	void markNeighbours(int cx, int cz) {
+		foreach (dz; -1 .. 2) {
+			foreach (dx; -1 .. 2) markDirty(cx + dx, cz + dz);
+		}
 	}
 	void markDirty(int cx, int cz) {
 		Chunk* c = find(cx, cz);
@@ -299,7 +327,32 @@ struct RayHit {
 	float distance;
 }
 
-// voxel traversal (Amanatides & Woo)
+// intersection of a ray with a box, t is where it enters and axis the side it enters through (-1: starts inside)
+private bool rayBox(ref const float[3] o, ref const float[3] d, ref const float[3] lo, ref const float[3] hi, ref float t, ref int axis) {
+	float near = 0, far = 1e30f;
+	axis = -1;
+	foreach (i; 0 .. 3) {
+		if (fabsf(d[i]) < 1e-8f) {
+			if (o[i] < lo[i] || o[i] > hi[i]) return false;
+			continue;
+		}
+		float a = (lo[i] - o[i]) / d[i], b = (hi[i] - o[i]) / d[i];
+		if (a > b) {
+			float swap = a;
+			a = b;
+			b = swap;
+		}
+		if (a > near) {
+			near = a;
+			axis = i;
+		}
+		if (b < far) far = b;
+	}
+	t = near;
+	return near <= far;
+}
+
+// voxel traversal (Amanatides & Woo), blocks with a custom model are hit where their selection box is
 RayHit raycast(ref World world, float ox, float oy, float oz, float dx, float dy, float dz, float maxDistance) {
 	RayHit result;
 	int x = cast(int) floorf(ox);
@@ -318,7 +371,25 @@ RayHit raycast(ref World world, float ox, float oy, float oz, float dx, float dy
 	int px = x, py = y, pz = z;
 	float t = 0;
 	while (t <= maxDistance) {
-		if (isSolid(world.getBlock(x, y, z))) {
+		ubyte block = world.getBlock(x, y, z);
+		if (hasModel(block)) {
+			float[3] o, d, lo, hi;
+			o = [ox - x, oy - y, oz - z];
+			d = [dx, dy, dz];
+			selectionBounds(block, lo, hi);
+			float entry;
+			int axis;
+			if (rayBox(o, d, lo, hi, entry, axis) && entry <= maxDistance) {
+				result.hit = true;
+				result.x = x; result.y = y; result.z = z;
+				// a new block goes on the side of the model that was hit
+				result.px = x - (axis == 0 ? stepX : 0);
+				result.py = y - (axis == 1 ? stepY : 0);
+				result.pz = z - (axis == 2 ? stepZ : 0);
+				result.distance = entry;
+				return result;
+			}
+		} else if (isSolid(block)) {
 			result.hit = true;
 			result.x = x; result.y = y; result.z = z;
 			result.px = px; result.py = py; result.pz = pz;
@@ -341,7 +412,7 @@ enum float playerRadius = 0.3f;
 enum float playerHeight = 1.8f;
 enum float playerEye = 1.62f;
 
-// does the player (feet position) intersect a solid block
+// does the player (feet position) intersect a block with collision
 bool playerCollides(ref World world, float x, float y, float z) {
 	int x0 = cast(int) floorf(x - playerRadius);
 	int x1 = cast(int) floorf(x + playerRadius);
@@ -352,7 +423,14 @@ bool playerCollides(ref World world, float x, float y, float z) {
 	foreach (by; y0 .. y1 + 1) {
 		foreach (bz; z0 .. z1 + 1) {
 			foreach (bx; x0 .. x1 + 1) {
-				if (isSolid(world.getBlock(bx, by, bz))) return true;
+				ubyte block = world.getBlock(bx, by, bz);
+				if (!hasCollision(block)) continue;
+				if (!isDoor(block)) return true;
+				// doors are thin
+				float[3] lo, hi;
+				selectionBounds(block, lo, hi);
+				if (x + playerRadius > bx + lo[0] && x - playerRadius < bx + hi[0] && y + playerHeight > by + lo[1] && y < by + hi[1]
+						&& z + playerRadius > bz + lo[2] && z - playerRadius < bz + hi[2]) return true;
 			}
 		}
 	}

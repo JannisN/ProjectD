@@ -5,10 +5,14 @@ module mc.redstone;
 //  - sources:   redstone block (always), lever (when on), inverter (when on)
 //  - wire:      gets strength 15 next to a source, every wire block passes on strength - 1 to adjacent wires
 //  - lamp:      lit when a source or a wire with strength > 0 is adjacent
+//  - piston:    extends when powered (not through its front), retracts when not
+//  - door:      opens when power arrives and closes when it goes away, it can also be used by hand
+//  - tnt:       is lit by power
 //  - inverter:  looks at the block below it. It is on (powers all sides except the block below) as long as
 //               that block is not powered. A wire ring around an inverter makes a clock.
 // A simulation step (10 per second) computes the strength of all wires from the current states and switches
-// wires, lamps and inverters at once, so an inverter reacts one step later.
+// wires, lamps and inverters at once, so an inverter reacts one step later. What moves or destroys blocks
+// (pistons, doors, tnt) is returned as actions for mechanics.d, the server carries them out and saves them.
 
 import functions;
 import utils;
@@ -23,8 +27,22 @@ struct Change {
 	ubyte block;
 }
 
+enum ActionKind : ubyte {
+	extend,
+	retract,
+	openDoor,
+	closeDoor,
+	ignite,
+}
+
+struct Action {
+	ActionKind kind;
+	int x, y, z;
+}
+
+// blocks that the simulation has to look at
 bool isRedstonePart(ubyte b) {
-	return b >= Block.redstoneBlock;
+	return (b >= Block.redstoneBlock && b <= Block.inverterOff) || isPiston(b) || isPistonOn(b) || isDoor(b) || isTnt(b);
 }
 bool isWire(ubyte b) {
 	return b == Block.wireOff || b == Block.wireOn;
@@ -87,6 +105,7 @@ private struct StrengthMap {
 
 struct Redstone {
 	Vector!Pos parts;
+	private Vector!Pos poweredDoors; // lower halves, doors react to changes of the power
 
 	@disable this(ref return scope Redstone rhs);
 
@@ -99,6 +118,13 @@ struct Redstone {
 
 	// call whenever a block of the world changed
 	void blockChanged(int x, int y, int z, ubyte block) {
+		if (!isDoor(block)) {
+			long door = findDoor(x, y, z);
+			if (door >= 0) {
+				poweredDoors[cast(size_t) door] = poweredDoors[poweredDoors.length - 1];
+				poweredDoors.resize(poweredDoors.length - 1);
+			}
+		}
 		long i = find(x, y, z);
 		if (isRedstonePart(block)) {
 			if (i < 0) {
@@ -111,8 +137,15 @@ struct Redstone {
 		}
 	}
 
+	private long findDoor(int x, int y, int z) {
+		foreach (i; 0 .. poweredDoors.length) {
+			if (poweredDoors[i].x == x && poweredDoors[i].y == y && poweredDoors[i].z == z) return cast(long) i;
+		}
+		return -1;
+	}
+
 	// one simulation step, the changed blocks are applied to the world and returned in changes
-	void step(ref World world, ref Vector!Change changes) {
+	void step(ref World world, ref Vector!Change changes, ref Vector!Action actions) {
 		if (parts.length == 0) return;
 		static immutable int[3][6] dirs = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 
@@ -146,9 +179,10 @@ struct Redstone {
 			}
 		}
 
-		// is the block at (x, y, z) powered by a neighbour
-		bool powered(int x, int y, int z) {
-			foreach (d; dirs) {
+		// is the block at (x, y, z) powered by a neighbour, skip: a side that does not count
+		bool powered(int x, int y, int z, int skip = -1) {
+			foreach (i, d; dirs) {
+				if (skip >= 0 && d[0] == directions[skip][0] && d[1] == directions[skip][1] && d[2] == directions[skip][2]) continue;
 				int nx = x + d[0], ny = y + d[1], nz = z + d[2];
 				ubyte nb = world.getBlock(nx, ny, nz);
 				// the neighbour is at offset d from us, we are at offset -d from it
@@ -172,6 +206,29 @@ struct Redstone {
 				ubyte below = world.getBlock(p.x, p.y - 1, p.z);
 				bool input = isSourceFor(below, 0, 1, 0) || (isWire(below) && strength.get(p.x, p.y - 1, p.z) > 0);
 				want = input ? Block.inverterOff : Block.inverterOn;
+			}
+			void act(ActionKind kind, int y) {
+				actions.resize(actions.length + 1);
+				actions[actions.length - 1] = Action(kind, p.x, y, p.z);
+			}
+			if (isPiston(b)) {
+				if (powered(p.x, p.y, p.z, pistonFacing(b))) act(ActionKind.extend, p.y);
+			} else if (isPistonOn(b)) {
+				if (!powered(p.x, p.y, p.z, pistonFacing(b))) act(ActionKind.retract, p.y);
+			} else if (isDoor(b) && !doorUpper(b)) {
+				bool now = powered(p.x, p.y, p.z) || powered(p.x, p.y + 1, p.z);
+				long i = findDoor(p.x, p.y, p.z);
+				if (now && i < 0) {
+					poweredDoors.resize(poweredDoors.length + 1);
+					poweredDoors[poweredDoors.length - 1] = p;
+					act(ActionKind.openDoor, p.y);
+				} else if (!now && i >= 0) {
+					poweredDoors[cast(size_t) i] = poweredDoors[poweredDoors.length - 1];
+					poweredDoors.resize(poweredDoors.length - 1);
+					act(ActionKind.closeDoor, p.y);
+				}
+			} else if (b == Block.tnt) {
+				if (powered(p.x, p.y, p.z)) act(ActionKind.ignite, p.y);
 			}
 			if (want != b) {
 				next.resize(next.length + 1);

@@ -8,7 +8,7 @@ set -e
 cd "$(dirname "$0")/.."
 mkdir -p mc/bin
 FLAGS="-defaultlib= -debuglib= -preview=in -O -I."
-ldc2 $FLAGS -i mc/server.d object.d -of=mc/bin/server
+ldc2 $FLAGS -Jmc/structures -i mc/server.d object.d -of=mc/bin/server
 ldc2 $FLAGS -i mc/bot.d object.d -of=mc/bin/bot
 if [ "$1" != "server" ]; then
 	# linux. On windows link glfw3.lib, vulkan-1.lib and stb; on macos use the glfw/stb archives and the vulkan loader (moltenvk)

@@ -1,0 +1,262 @@
+# A village around a well: roads branch off the plaza, houses and farms stand along the roads.
+# See README.md in this folder.
+mcstructure 1
+spacing 128
+chance 60
+radius 44
+pieces 40
+depth 7
+slope 3
+salt 777
+foundation cobblestone
+
+# s: paving, m: weathered walls (a random mix)
+block s cobblestone:5 stone:2
+block p cobblestone:3 dirt:2 stone:1
+block m planks:6 wood:1 cobblestone:1
+block P planks
+block W wood
+block C cobblestone
+block ~ water
+block d dirt
+block g grass
+block L lamp
+block T tnt
+block l leverOff
+block w wireOff
+block R redstoneLampOff
+block D doorNorth
+block U doorNorthUpper
+block F leaves
+
+# connectors: character, pool, block if something is attached, block if not
+connector > roads cobblestone cobblestone
+connector h plots cobblestone cobblestone
+
+pool roads road=6 crossing=3 nothing=1
+pool plots house=5 big_house=3 farm=2 lamp_post=2 tnt_shed=1 nothing=1
+
+# the first piece is the start
+piece plaza
+layer
+sss>sss
+sssssss
+sssssss
+>ss~ss>
+sssssss
+sssssss
+sss>sss
+layer
+.......
+.......
+..CCC..
+..C.C..
+..CCC..
+.......
+.......
+layer 2
+.......
+.......
+..W.W..
+.......
+..W.W..
+.......
+.......
+layer
+.......
+.......
+..PPP..
+..PPP..
+..PPP..
+.......
+.......
+
+piece road
+layer
+p>p
+ppp
+ppp
+hpp
+ppp
+pph
+ppp
+p>p
+layer 3
+...
+...
+...
+...
+...
+...
+...
+...
+
+piece crossing
+layer
+pp>pp
+ppppp
+>ppp>
+ppppp
+pp>pp
+layer 3
+.....
+.....
+.....
+.....
+.....
+
+piece house
+layer
+CChCC
+CPPPC
+CPPPC
+CPPPC
+CCCCC
+layer
+WmDmW
+m...m
+m...m
+m...m
+WmmmW
+layer
+WmUmW
+.....
+m...m
+.....
+Wm.mW
+layer
+WmmmW
+m...m
+m.L.m
+m...m
+WmmmW
+layer
+PPPPP
+PPPPP
+PPPPP
+PPPPP
+PPPPP
+layer
+_____
+_PPP_
+_PPP_
+_PPP_
+_____
+
+piece big_house
+limit 3
+min_depth 2
+layer
+CCChCCC
+CPPPPPC
+CPPPPPC
+CPPPPPC
+CPPPPPC
+CPPPPPC
+CCCCCCC
+layer
+WmmDmmW
+m.....m
+m.....m
+m.....m
+m.....m
+mlwwwRm
+WmmmmmW
+layer
+WmmUmmW
+.......
+m.....m
+.......
+m.....m
+.......
+Wm.m.mW
+layer
+WmmmmmW
+m.....m
+m.....m
+m.....m
+m.....m
+m.....m
+WmmmmmW
+layer
+WWWWWWW
+WPPPPPW
+WPPPPPW
+WPPPPPW
+WPPPPPW
+WPPPPPW
+WWWWWWW
+layer
+_______
+_WWWWW_
+_WPPPW_
+_WPPPW_
+_WPPPW_
+_WWWWW_
+_______
+
+piece farm
+limit 4
+layer
+CChCC
+Cd~dC
+Cd~dC
+Cd~dC
+Cd~dC
+Cd~dC
+CCCCC
+layer
+W...W
+.F.F.
+.F.F.
+.....
+.F.F.
+.F.F.
+W...W
+layer
+.....
+.....
+.....
+.....
+.....
+.....
+.....
+
+piece lamp_post
+layer
+shs
+sss
+sss
+layer 3
+...
+.W.
+...
+layer
+...
+.L.
+...
+
+piece tnt_shed
+limit 1
+min_depth 2
+layer
+CChCC
+CCCCC
+CCCCC
+CCCCC
+layer
+CC.CC
+C...C
+CT.TC
+CCCCC
+layer
+CC.CC
+C...C
+CT..C
+CCCCC
+layer
+CCCCC
+CCCCC
+CCCCC
+CCCCC
+

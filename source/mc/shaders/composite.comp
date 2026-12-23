@@ -16,11 +16,7 @@ void main() {
 	vec3 albedo = imageLoad(albedoImage, pixel).rgb;
 	vec3 color = light * albedo;
 
-	// tone mapping and gamma
-	vec3 mapped = color / (color + vec3(0.8));
-	mapped = pow(mapped * 1.35, vec3(1.0 / 2.2));
-
-	imageStore(sceneColor, pixel, vec4(clamp(mapped, 0.0, 1.0), 1.0));
+	imageStore(sceneColor, pixel, vec4(tonemap(color), 1.0));
 	vec4 g = loadG(pc.pass.x, pixel);
 	float z = g.w < 0.0 ? 1e6 : g.w * dot(rayDirection(vec2(pixel) + 0.5), frame.forward.xyz);
 	imageStore(sceneDepth, pixel, vec4(z));

@@ -1,11 +1,13 @@
 module mc.renderer;
 
 // Vulkan renderer with two back ends that draw the same triangle meshes:
-//  - rasterizer: render pass with depth buffer, flat shaded with baked ambient occlusion
+//  - rasterizer: sun / moon shadow map, then a render pass with depth buffer: opaque blocks, then water.
+//    Lit with that, the sky and block light of light.d and baked ambient occlusion
 //  - path tracer: compute shader with hardware ray queries (bottom level acceleration structure per
 //    chunk mesh, top level acceleration structure rebuilt every frame), followed by a denoiser
 //    (temporal reprojection, a-trous wavelet filter, composite), see shaders/common.glsl
 // Both render at renderScale * window size and finish with temporal anti aliasing / upscaling (shaders/taa.comp).
+// The heads up display (hud.d) is drawn on top at window resolution (shaders/hud.vert, hud.frag).
 
 import vulkan;
 import vulkan_core;
@@ -15,12 +17,17 @@ import functions;
 import utils;
 import mc.mesh;
 import mc.vmath;
+import mc.hud : HudVertex;
+import png;
 import core.stdc.string : memcpy, memset;
 
 enum uint maxInstances = 2048;
 enum uint maxPlayerVertices = 16 * 6 * 6 * 4 * 6; // generous capacity for the player models
 enum float nearPlane = 0.05f;
 enum float farPlane = 400.0f;
+enum uint maxHudVertices = 131072;
+enum uint shadowMapSize = 2048;
+enum float shadowRadius = 64.0f; // blocks around the camera that have shadows
 
 // a triangle mesh on the gpu
 struct GpuMesh {
@@ -46,6 +53,31 @@ struct RasterPush {
 	float[4] sun;
 }
 static assert(RasterPush.sizeof == 96);
+
+// see shaders/sky.frag
+struct SkyPush {
+	float[4] forward; // w: tan(fov / 2)
+	float[4] right; // w: aspect ratio
+	float[4] up; // w: time
+	float[4] sun;
+}
+
+// uniform buffer of the rasterizer (std140, see shaders/raster_common.glsl)
+struct ShadowParams {
+	float[16] lightViewProj;
+}
+
+// meshes of the current frame
+struct MeshList {
+	Vector!(GpuMesh*) items;
+	size_t count;
+
+	void add(GpuMesh* m) {
+		if (m is null || m.vertexCount == 0 || count >= maxInstances - 1) return;
+		if (items.length <= count) items.resize(count + 64);
+		items[count++] = m;
+	}
+}
 
 // uniform buffer of the path tracing passes (std140, see shaders/common.glsl)
 struct FrameParams {
@@ -144,8 +176,44 @@ struct Renderer {
 
 	Vector!(GpuMesh*) meshes; // all meshes, null = free slot
 	GpuMesh* playerMesh;
-	Vector!(GpuMesh*) drawList; // meshes of the current frame
-	size_t drawCount;
+	MeshList opaqueList; // visible meshes
+	MeshList waterList; // visible transparent meshes
+	MeshList shadowList; // rasterizer: everything that casts shadows, also outside of the view
+
+	// lighting of the rasterizer (declared after the resources it uses, so that it is destroyed first)
+	Shader waterShader;
+	Shader shadowShader;
+	RenderPass shadowRenderPass;
+	AllocatedResource!Image shadowImage;
+	ImageView shadowView;
+	Framebuffer shadowFramebuffer;
+	Sampler shadowSampler;
+	AllocatedResource!Buffer shadowParams;
+	DescriptorSetLayout rasterSetLayout;
+	DescriptorPool rasterPool;
+	DescriptorSet rasterSet;
+	PipelineLayout shadowLayout;
+	GraphicsPipeline shadowPipeline;
+	GraphicsPipeline waterPipeline;
+	Shader skyVertShader;
+	Shader skyFragShader;
+	PipelineLayout skyLayout;
+	GraphicsPipeline skyPipeline;
+
+	// heads up display (declared after the resources it uses, so that it is destroyed first)
+	Shader hudVertShader;
+	Shader hudFragShader;
+	RenderPass hudRenderPass;
+	DescriptorSetLayout hudSetLayout;
+	DescriptorPool hudPool;
+	DescriptorSet hudSet;
+	PipelineLayout hudLayout;
+	GraphicsPipeline hudPipeline;
+	Vector!Framebuffer hudFramebuffers; // one per swapchain image
+	AllocatedResource!Image fontImage;
+	ImageView fontView;
+	AllocatedResource!Buffer hudVertexBuffer;
+	uint hudVertexCount;
 
 	@disable this(ref return scope Renderer rhs);
 
@@ -181,6 +249,7 @@ struct Renderer {
 		VkPhysicalDeviceFeatures features;
 		features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
 		features.shaderStorageImageReadWithoutFormat = VK_TRUE;
+		features.independentBlend = VK_TRUE; // water blends the color but not the depth output
 		const(char)*[6] extensionStorage;
 		extensionStorage[0] = "VK_KHR_swapchain";
 		extensionStorage[1] = "VK_KHR_acceleration_structure";
@@ -218,7 +287,8 @@ struct Renderer {
 		createBuffer(frameBuffer, FrameParams.sizeof, VkBufferUsageFlagBits.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, false, 256);
 		createRenderPass();
 		initTaa();
-		rasterLayout = device.createPipelineLayout([], array(VkPushConstantRange(VkShaderStageFlagBits.VK_SHADER_STAGE_VERTEX_BIT | VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT, 0, RasterPush.sizeof)));
+		initHud();
+		initLighting();
 
 		if (rtSupported) {
 			initPathTracer();
@@ -314,6 +384,186 @@ struct Renderer {
 		taaSet = taaPool.allocateSet(taaSetLayout);
 		taaLayout = device.createPipelineLayout(array(taaSetLayout), array(VkPushConstantRange(compute, 0, PassPush.sizeof)));
 		taaPipeline = device.createComputePipeline(taaShader, "main", taaLayout, [], 0, null, null);
+	}
+
+	// shadow map and the descriptors and layouts of the rasterizer
+	private void initLighting() {
+		enum string waterSource = import("water_frag.spv");
+		enum string shadowSource = import("shadow_vert.spv");
+		enum string skyVertSource = import("sky_vert.spv");
+		enum string skyFragSource = import("sky_frag.spv");
+		skyVertShader = device.createShader(skyVertSource);
+		skyFragShader = device.createShader(skyFragSource);
+		skyLayout = device.createPipelineLayout([], array(VkPushConstantRange(VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT, 0, SkyPush.sizeof)));
+		waterShader = device.createShader(waterSource);
+		shadowShader = device.createShader(shadowSource);
+
+		auto format = VkFormat.VK_FORMAT_D32_SFLOAT;
+		auto readLayout = VkImageLayout.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		auto depthRef = VkAttachmentReference(0, VkImageLayout.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+		enum depthStages = VkPipelineStageFlagBits.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VkPipelineStageFlagBits.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		shadowRenderPass = device.createRenderPass(
+			array(
+				VkAttachmentDescription(
+					0,
+					format,
+					VkSampleCountFlagBits.VK_SAMPLE_COUNT_1_BIT,
+					VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_CLEAR,
+					VkAttachmentStoreOp.VK_ATTACHMENT_STORE_OP_STORE,
+					VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+					VkAttachmentStoreOp.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+					VkImageLayout.VK_IMAGE_LAYOUT_UNDEFINED,
+					readLayout
+				)
+			),
+			array(subpassDescription([], [], [], &depthRef, [])),
+			array(
+				VkSubpassDependency(VK_SUBPASS_EXTERNAL, 0,
+					VkPipelineStageFlagBits.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, depthStages,
+					VkAccessFlagBits.VK_ACCESS_SHADER_READ_BIT, VkAccessFlagBits.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, 0),
+				VkSubpassDependency(0, VK_SUBPASS_EXTERNAL,
+					depthStages, VkPipelineStageFlagBits.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+					VkAccessFlagBits.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VkAccessFlagBits.VK_ACCESS_SHADER_READ_BIT, 0)
+			)
+		);
+		shadowImage = AllocatedResource!Image(device.createImage(0, VkImageType.VK_IMAGE_TYPE_2D, format, VkExtent3D(shadowMapSize, shadowMapSize, 1), 1, 1, VkSampleCountFlagBits.VK_SAMPLE_COUNT_1_BIT, VkImageTiling.VK_IMAGE_TILING_OPTIMAL, VkImageUsageFlagBits.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VkImageUsageFlagBits.VK_IMAGE_USAGE_SAMPLED_BIT, VkImageLayout.VK_IMAGE_LAYOUT_UNDEFINED));
+		memoryAllocator.allocate(shadowImage, VkMemoryPropertyFlagBits.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+		shadowView = ImageView(device, shadowImage, VkImageViewType.VK_IMAGE_VIEW_TYPE_2D, format, identityMapping(), VkImageSubresourceRange(VkImageAspectFlagBits.VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1));
+		shadowFramebuffer = shadowRenderPass.createFramebuffer(array(shadowView.imageView), shadowMapSize, shadowMapSize, 1);
+		// nearest filtering, the shader compares the depth itself
+		auto clamp = VkSamplerAddressMode.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+		shadowSampler = Sampler(device, VkFilter.VK_FILTER_NEAREST, VkFilter.VK_FILTER_NEAREST, VkSamplerMipmapMode.VK_SAMPLER_MIPMAP_MODE_NEAREST,
+			clamp, clamp, clamp, 0, VK_FALSE, 1, VK_FALSE, VkCompareOp.VK_COMPARE_OP_ALWAYS, 0, 0, VkBorderColor.VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE, VK_FALSE);
+		createBuffer(shadowParams, ShadowParams.sizeof, VkBufferUsageFlagBits.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, false, 256);
+
+		enum uniform = VkDescriptorType.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		enum sampled = VkDescriptorType.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		enum fragment = VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT;
+		rasterSetLayout = device.createDescriptorSetLayout(array(
+			VkDescriptorSetLayoutBinding(0, uniform, 1, fragment, null),
+			VkDescriptorSetLayoutBinding(1, sampled, 1, fragment, null)
+		));
+		rasterPool = device.createDescriptorPool(0, 1, array(VkDescriptorPoolSize(uniform, 1), VkDescriptorPoolSize(sampled, 1)));
+		rasterSet = rasterPool.allocateSet(rasterSetLayout);
+		rasterSet.write(array!VkWriteDescriptorSet(
+			WriteDescriptorSet(0, uniform, shadowParams.buffer),
+			WriteDescriptorSet(1, 0, 1, sampled, shadowSampler.sampler, shadowView, readLayout)
+		));
+		rasterLayout = device.createPipelineLayout(array(rasterSetLayout), array(VkPushConstantRange(VkShaderStageFlagBits.VK_SHADER_STAGE_VERTEX_BIT | VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT, 0, RasterPush.sizeof)));
+		shadowLayout = device.createPipelineLayout([], array(VkPushConstantRange(VkShaderStageFlagBits.VK_SHADER_STAGE_VERTEX_BIT, 0, float.sizeof * 16)));
+		createShadowPipeline();
+	}
+
+	// depth only, positions from the light
+	private void createShadowPipeline() {
+		auto vertStage = shaderStageInfo(VkShaderStageFlagBits.VK_SHADER_STAGE_VERTEX_BIT, shadowShader, "main", [], 0, null);
+		auto vertexInput = vertexInputState(
+			array(VkVertexInputBindingDescription(0, Vertex.sizeof, VkVertexInputRate.VK_VERTEX_INPUT_RATE_VERTEX)),
+			array(VkVertexInputAttributeDescription(0, 0, VkFormat.VK_FORMAT_R32G32B32_SFLOAT, 0))
+		);
+		auto inputAssembly = inputAssemblyState(VkPrimitiveTopology.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false);
+		auto viewport = VkViewport(0.0f, 0.0f, shadowMapSize, shadowMapSize, 0.0f, 1.0f);
+		auto scissor = VkRect2D(VkOffset2D(0, 0), VkExtent2D(shadowMapSize, shadowMapSize));
+		auto viewportInfo = viewportState(array(viewport), array(scissor));
+		// the depth bias keeps lit surfaces from shadowing themselves
+		auto rasterization = rasterizationState(false, false, VkPolygonMode.VK_POLYGON_MODE_FILL, VkCullModeFlagBits.VK_CULL_MODE_NONE, VkFrontFace.VK_FRONT_FACE_COUNTER_CLOCKWISE, true, 1.25f, 0, 1.75f, 1);
+		auto multisample = multisampleState(VkSampleCountFlagBits.VK_SAMPLE_COUNT_1_BIT, false, 0, [], false, false);
+		auto depthStencil = depthStencilState(true, true, VkCompareOp.VK_COMPARE_OP_LESS_OR_EQUAL, false, false, VkStencilOpState(), VkStencilOpState(), 0.0, 1.0);
+		shadowPipeline = shadowRenderPass.createGraphicsPipeline(vertStage, vertexInput, inputAssembly, viewportInfo, rasterization, multisample, depthStencil, shadowLayout);
+	}
+
+	private void initHud() {
+		enum string vertSource = import("hud_vert.spv");
+		enum string fragSource = import("hud_frag.spv");
+		hudVertShader = device.createShader(vertSource);
+		hudFragShader = device.createShader(fragSource);
+		enum image = VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+		hudSetLayout = device.createDescriptorSetLayout(array(
+			VkDescriptorSetLayoutBinding(0, image, 1, VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT, null) // font
+		));
+		hudPool = device.createDescriptorPool(0, 1, array(VkDescriptorPoolSize(image, 1)));
+		hudSet = hudPool.allocateSet(hudSetLayout);
+		hudLayout = device.createPipelineLayout(array(hudSetLayout), array(VkPushConstantRange(VkShaderStageFlagBits.VK_SHADER_STAGE_VERTEX_BIT, 0, float.sizeof * 2)));
+		createBuffer(hudVertexBuffer, maxHudVertices * HudVertex.sizeof, VkBufferUsageFlagBits.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, false, 16);
+
+		// draws over the image the anti aliasing pass has written and hands it to the presentation engine
+		hudRenderPass = device.createRenderPass(
+			array(
+				VkAttachmentDescription(
+					0,
+					VkFormat.VK_FORMAT_B8G8R8A8_UNORM,
+					VkSampleCountFlagBits.VK_SAMPLE_COUNT_1_BIT,
+					VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_LOAD,
+					VkAttachmentStoreOp.VK_ATTACHMENT_STORE_OP_STORE,
+					VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+					VkAttachmentStoreOp.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+					VkImageLayout.VK_IMAGE_LAYOUT_GENERAL,
+					VkImageLayout.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+				)
+			),
+			array(
+				subpassDescription(
+					[],
+					array(VkAttachmentReference(0, VkImageLayout.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)),
+					[],
+					null,
+					[]
+				)
+			),
+			array(
+				VkSubpassDependency(
+					VK_SUBPASS_EXTERNAL,
+					0,
+					VkPipelineStageFlagBits.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+					VkPipelineStageFlagBits.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+					VkAccessFlagBits.VK_ACCESS_SHADER_WRITE_BIT,
+					VkAccessFlagBits.VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VkAccessFlagBits.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+					0
+				)
+			)
+		);
+		loadFontTexture();
+	}
+
+	// uploads the bitmap font and leaves it in the general layout, the fragment shader reads it as a storage image
+	private void loadFontTexture() {
+		enum string pngData = import("free_pixel_regular_16test.PNG");
+		auto png = Png(pngData);
+		assert(png.content !is null && png.byteCount == 4, "the font texture must be an rgba png");
+		size_t size = png.width * png.height * 4;
+
+		AllocatedResource!Buffer staging;
+		createBuffer(staging, size, VkBufferUsageFlagBits.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false, 16);
+		writeBuffer(staging, png.content, size);
+
+		auto format = VkFormat.VK_FORMAT_R8G8B8A8_UNORM;
+		auto range = VkImageSubresourceRange(VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+		fontImage = AllocatedResource!Image(device.createImage(0, VkImageType.VK_IMAGE_TYPE_2D, format, VkExtent3D(png.width, png.height, 1), 1, 1, VkSampleCountFlagBits.VK_SAMPLE_COUNT_1_BIT, VkImageTiling.VK_IMAGE_TILING_OPTIMAL, VkImageUsageFlagBits.VK_IMAGE_USAGE_STORAGE_BIT | VkImageUsageFlagBits.VK_IMAGE_USAGE_TRANSFER_DST_BIT, VkImageLayout.VK_IMAGE_LAYOUT_UNDEFINED));
+		memoryAllocator.allocate(fontImage, VkMemoryPropertyFlagBits.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
+		cmdBuffer.begin();
+		cmdBuffer.pipelineBarrier(
+			VkPipelineStageFlagBits.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VkPipelineStageFlagBits.VK_PIPELINE_STAGE_TRANSFER_BIT,
+			0, [], [],
+			array(imageMemoryBarrier(0, VkAccessFlagBits.VK_ACCESS_TRANSFER_WRITE_BIT, VkImageLayout.VK_IMAGE_LAYOUT_UNDEFINED, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, fontImage.image, range))
+		);
+		cmdBuffer.copyBufferToImage(staging, fontImage, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, 0, png.width, png.height, VkImageSubresourceLayers(VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1), VkOffset3D(0, 0, 0), VkExtent3D(png.width, png.height, 1));
+		cmdBuffer.pipelineBarrier(
+			VkPipelineStageFlagBits.VK_PIPELINE_STAGE_TRANSFER_BIT, VkPipelineStageFlagBits.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+			0, array(memoryBarrier(VkAccessFlagBits.VK_ACCESS_TRANSFER_WRITE_BIT, VkAccessFlagBits.VK_ACCESS_SHADER_READ_BIT)), [], []
+		);
+		cmdBuffer.end();
+		queue.submit(cmdBuffer, fence);
+		fence.wait();
+		fence.reset();
+		cmdBuffer.reset();
+		staging.destroy();
+
+		fontView = ImageView(device, fontImage, VkImageViewType.VK_IMAGE_VIEW_TYPE_2D, format, identityMapping(), range);
+		VkSampler noSampler = null;
+		hudSet.write(array!VkWriteDescriptorSet(
+			WriteDescriptorSet(0, 0, 1, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, noSampler, fontView, VkImageLayout.VK_IMAGE_LAYOUT_GENERAL)
+		));
 	}
 
 	private void initPathTracer() {
@@ -494,14 +744,9 @@ struct Renderer {
 	// ---- per frame data ----
 
 	void beginDrawList() {
-		drawCount = 0;
-	}
-
-	void addToDrawList(GpuMesh* m) {
-		if (m is null || m.vertexCount == 0) return;
-		if (drawCount >= maxInstances - 1) return;
-		if (drawList.length <= drawCount) drawList.resize(drawCount + 16);
-		drawList[drawCount++] = m;
+		opaqueList.count = 0;
+		waterList.count = 0;
+		shadowList.count = 0;
 	}
 
 	// replaces the player models, the vertices of all players
@@ -517,6 +762,12 @@ struct Renderer {
 		memory.unmap();
 	}
 
+	// the heads up display of the next frame
+	void setHud(const(HudVertex)[] vertices) {
+		hudVertexCount = cast(uint) (vertices.length > maxHudVertices ? maxHudVertices : vertices.length);
+		writeBuffer(hudVertexBuffer, vertices.ptr, hudVertexCount * HudVertex.sizeof);
+	}
+
 	// ---- swapchain ----
 
 	void resize(int width, int height) {
@@ -526,11 +777,15 @@ struct Renderer {
 	}
 
 	private void createSwapchain(int width, int height) {
+		hudFramebuffers.resize(0);
+		hudPipeline.destroy();
 		swapchainViews.resize(0);
 		sceneFramebuffer.destroy();
 		depthView.destroy();
 		depthImage.destroy();
 		rasterPipeline.destroy();
+		waterPipeline.destroy();
+		skyPipeline.destroy();
 		destroyTargets();
 
 		capabilities = instance.physicalDevices[0].getSurfaceCapabilities(surface);
@@ -584,6 +839,11 @@ struct Renderer {
 		createTargets();
 		sceneFramebuffer = renderPass.createFramebuffer(array(targets[Target.sceneColor].view.imageView, targets[Target.sceneDepth].view.imageView, depthView.imageView), renderExtent.width, renderExtent.height, 1);
 		createRasterPipeline();
+		hudFramebuffers.resize(swapchain.images.length);
+		foreach (i; 0 .. swapchain.images.length) {
+			hudFramebuffers[i] = hudRenderPass.createFramebuffer(array(swapchainViews[i].imageView), extent.width, extent.height, 1);
+		}
+		createHudPipeline();
 	}
 
 	// 1.0 = native resolution, smaller values render less pixels and upscale them
@@ -642,7 +902,8 @@ struct Renderer {
 			array(
 				VkVertexInputAttributeDescription(0, 0, VkFormat.VK_FORMAT_R32G32B32_SFLOAT, 0),
 				VkVertexInputAttributeDescription(1, 0, VkFormat.VK_FORMAT_R32G32B32_SFLOAT, float.sizeof * 3),
-				VkVertexInputAttributeDescription(2, 0, VkFormat.VK_FORMAT_R32_SFLOAT, float.sizeof * 6)
+				VkVertexInputAttributeDescription(2, 0, VkFormat.VK_FORMAT_R32_SFLOAT, float.sizeof * 6),
+				VkVertexInputAttributeDescription(3, 0, VkFormat.VK_FORMAT_R16G16_UNORM, float.sizeof * 7) // sky and block light
 			)
 		);
 		auto inputAssembly = inputAssemblyState(VkPrimitiveTopology.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false);
@@ -657,13 +918,63 @@ struct Renderer {
 		auto blend = colorBlendState(false, VkLogicOp.VK_LOGIC_OP_COPY, array(blendAttachment, blendAttachment), [0.0, 0.0, 0.0, 0.0]);
 		auto depthStencil = depthStencilState(true, true, VkCompareOp.VK_COMPARE_OP_LESS, false, false, VkStencilOpState(), VkStencilOpState(), 0.0, 1.0);
 		rasterPipeline = renderPass.createGraphicsPipeline(vertStage, fragStage, vertexInput, inputAssembly, viewportInfo, rasterization, multisample, blend, depthStencil, rasterLayout);
+
+		// water: same vertices, blended over the opaque blocks
+		auto waterStage = shaderStageInfo(VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT, waterShader, "main", [], 0, null);
+		VkPipelineColorBlendAttachmentState alpha = blendAttachment;
+		alpha.blendEnable = VK_TRUE;
+		alpha.srcColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_SRC_ALPHA;
+		alpha.dstColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+		alpha.colorBlendOp = VkBlendOp.VK_BLEND_OP_ADD;
+		alpha.srcAlphaBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE;
+		alpha.dstAlphaBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ZERO;
+		alpha.alphaBlendOp = VkBlendOp.VK_BLEND_OP_ADD;
+		auto waterBlend = colorBlendState(false, VkLogicOp.VK_LOGIC_OP_COPY, array(alpha, blendAttachment), [0.0, 0.0, 0.0, 0.0]);
+		waterPipeline = renderPass.createGraphicsPipeline(vertStage, waterStage, vertexInput, inputAssembly, viewportInfo, rasterization, multisample, waterBlend, depthStencil, rasterLayout);
+
+		// sky: drawn first, without vertices and without touching the depth buffer
+		auto skyVertStage = shaderStageInfo(VkShaderStageFlagBits.VK_SHADER_STAGE_VERTEX_BIT, skyVertShader, "main", [], 0, null);
+		auto skyFragStage = shaderStageInfo(VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT, skyFragShader, "main", [], 0, null);
+		auto noVertices = vertexInputState([], []);
+		auto noDepth = depthStencilState(false, false, VkCompareOp.VK_COMPARE_OP_ALWAYS, false, false, VkStencilOpState(), VkStencilOpState(), 0.0, 1.0);
+		skyPipeline = renderPass.createGraphicsPipeline(skyVertStage, skyFragStage, noVertices, inputAssembly, viewportInfo, rasterization, multisample, blend, noDepth, skyLayout);
+	}
+
+	private void createHudPipeline() {
+		auto vertStage = shaderStageInfo(VkShaderStageFlagBits.VK_SHADER_STAGE_VERTEX_BIT, hudVertShader, "main", [], 0, null);
+		auto fragStage = shaderStageInfo(VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT, hudFragShader, "main", [], 0, null);
+		auto vertexInput = vertexInputState(
+			array(VkVertexInputBindingDescription(0, HudVertex.sizeof, VkVertexInputRate.VK_VERTEX_INPUT_RATE_VERTEX)),
+			array(
+				VkVertexInputAttributeDescription(0, 0, VkFormat.VK_FORMAT_R32G32B32A32_SFLOAT, 0),
+				VkVertexInputAttributeDescription(1, 0, VkFormat.VK_FORMAT_R32G32B32A32_SFLOAT, float.sizeof * 4)
+			)
+		);
+		auto inputAssembly = inputAssemblyState(VkPrimitiveTopology.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false);
+		auto viewport = VkViewport(0.0f, 0.0f, extent.width, extent.height, 0.0f, 1.0f);
+		auto scissor = VkRect2D(VkOffset2D(0, 0), extent);
+		auto viewportInfo = viewportState(array(viewport), array(scissor));
+		auto rasterization = rasterizationState(false, false, VkPolygonMode.VK_POLYGON_MODE_FILL, VkCullModeFlagBits.VK_CULL_MODE_NONE, VkFrontFace.VK_FRONT_FACE_COUNTER_CLOCKWISE, false, 0, 0, 0, 1);
+		auto multisample = multisampleState(VkSampleCountFlagBits.VK_SAMPLE_COUNT_1_BIT, false, 0, [], false, false);
+		VkPipelineColorBlendAttachmentState blendAttachment;
+		blendAttachment.blendEnable = VK_TRUE;
+		blendAttachment.colorWriteMask = 0xf;
+		blendAttachment.srcColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_SRC_ALPHA;
+		blendAttachment.dstColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+		blendAttachment.colorBlendOp = VkBlendOp.VK_BLEND_OP_ADD;
+		blendAttachment.srcAlphaBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE;
+		blendAttachment.dstAlphaBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ZERO;
+		blendAttachment.alphaBlendOp = VkBlendOp.VK_BLEND_OP_ADD;
+		auto blend = colorBlendState(false, VkLogicOp.VK_LOGIC_OP_COPY, array(blendAttachment), [0.0, 0.0, 0.0, 0.0]);
+		auto depthStencil = depthStencilState(false, false, VkCompareOp.VK_COMPARE_OP_ALWAYS, false, false, VkStencilOpState(), VkStencilOpState(), 0.0, 1.0);
+		hudPipeline = hudRenderPass.createGraphicsPipeline(vertStage, fragStage, vertexInput, inputAssembly, viewportInfo, rasterization, multisample, blend, depthStencil, hudLayout);
 	}
 
 	// ---- drawing ----
 
 	// path tracer: resetHistory throws away the accumulated lighting, maxHistory limits how many frames are averaged
 	// returns false if nothing was presented
-	bool render(ref Camera camera, Vec3 sun, bool resetHistory, uint maxHistory) {
+	bool render(ref Camera camera, Vec3 sun, bool resetHistory, uint maxHistory, float time) {
 		if (extent.width == 0 || extent.height == 0) return false;
 		uint imageIndex = swapchain.aquireNextImage(null, fence);
 		if (swapchain.result.result != VkResult.VK_SUCCESS && swapchain.result.result != VkResult.VK_SUBOPTIMAL_KHR) {
@@ -694,6 +1005,7 @@ struct Renderer {
 		params.sun[0] = sun.x;
 		params.sun[1] = sun.y;
 		params.sun[2] = sun.z;
+		params.sun[3] = time; // twinkling of the stars
 		params.misc[0] = frameNumber;
 		params.misc[1] = 3; // bounces
 		params.misc[2] = renderExtent.width;
@@ -721,9 +1033,11 @@ struct Renderer {
 		if (pathTracing) {
 			recordPathTracing(imageIndex);
 		} else {
-			recordRaster(camera, sun, aspect, jitterX, jitterY);
+			recordShadows(camera, sun);
+			recordRaster(camera, sun, aspect, jitterX, jitterY, time);
 		}
 		recordTaa(imageIndex);
+		recordHud(imageIndex);
 		cmdBuffer.end();
 		queue.submit(cmdBuffer, fence);
 		fence.wait();
@@ -784,34 +1098,82 @@ struct Renderer {
 		cmdBuffer.bindDescriptorSets(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE, taaLayout, 0, array(taaSet), []);
 		cmdBuffer.pushConstants(taaLayout, VkShaderStageFlagBits.VK_SHADER_STAGE_COMPUTE_BIT, 0, PassPush.sizeof, &push);
 		cmdBuffer.dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
-		colorBarrier(imageIndex,
-			VkPipelineStageFlagBits.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VkPipelineStageFlagBits.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-			VkAccessFlagBits.VK_ACCESS_SHADER_WRITE_BIT, 0,
-			VkImageLayout.VK_IMAGE_LAYOUT_GENERAL, VkImageLayout.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+		// the image stays in the general layout, recordHud transitions it for presentation
 	}
 
-	private void recordRaster(ref Camera camera, Vec3 sun, float aspect, float jitterX, float jitterY) {
+	private void recordHud(uint imageIndex) {
+		float[2] screenSize;
+		screenSize[0] = extent.width;
+		screenSize[1] = extent.height;
+		VkClearValue unused; // the attachment is loaded, not cleared
+		cmdBuffer.beginRenderPass(hudRenderPass, hudFramebuffers[imageIndex], VkRect2D(VkOffset2D(0, 0), extent),
+			array(unused), VkSubpassContents.VK_SUBPASS_CONTENTS_INLINE);
+		if (hudVertexCount > 0) {
+			cmdBuffer.bindPipeline(hudPipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
+			cmdBuffer.bindDescriptorSets(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS, hudLayout, 0, array(hudSet), []);
+			cmdBuffer.pushConstants(hudLayout, VkShaderStageFlagBits.VK_SHADER_STAGE_VERTEX_BIT, 0, screenSize.sizeof, screenSize.ptr);
+			cmdBuffer.bindVertexBuffers(0, array(hudVertexBuffer.buffer), array(cast(ulong) 0));
+			cmdBuffer.draw(hudVertexCount, 1, 0, 0);
+		}
+		cmdBuffer.endRenderPass();
+	}
+
+	// depth as seen from the sun, or from the moon at night
+	private void recordShadows(ref Camera camera, Vec3 sun) {
+		Vec3 toLight = sun.y >= 0 ? sun : mul(sun, -1);
+		ShadowParams params;
+		params.lightViewProj = shadowMatrix(toLight, camera.pos, shadowRadius, 160.0f, shadowMapSize);
+		writeBuffer(shadowParams, &params, ShadowParams.sizeof);
+
+		VkClearValue depthClear;
+		depthClear.depthStencil = VkClearDepthStencilValue(1.0f, 0);
+		cmdBuffer.beginRenderPass(shadowRenderPass, shadowFramebuffer, VkRect2D(VkOffset2D(0, 0), VkExtent2D(shadowMapSize, shadowMapSize)),
+			array(depthClear), VkSubpassContents.VK_SUBPASS_CONTENTS_INLINE);
+		cmdBuffer.bindPipeline(shadowPipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
+		cmdBuffer.pushConstants(shadowLayout, VkShaderStageFlagBits.VK_SHADER_STAGE_VERTEX_BIT, 0, float.sizeof * 16, params.lightViewProj.ptr);
+		foreach (i; 0 .. shadowList.count) {
+			drawMesh(shadowList.items[i]);
+		}
+		drawMesh(playerMesh);
+		cmdBuffer.endRenderPass();
+	}
+
+	private void recordRaster(ref Camera camera, Vec3 sun, float aspect, float jitterX, float jitterY, float time) {
 		RasterPush push;
 		push.viewProj = viewProjection(camera, aspect, nearPlane, farPlane, jitterX, jitterY, renderExtent.width, renderExtent.height);
 		push.camPos[0] = camera.pos.x;
 		push.camPos[1] = camera.pos.y;
 		push.camPos[2] = camera.pos.z;
+		push.camPos[3] = time; // waves
 		push.sun[0] = sun.x;
 		push.sun[1] = sun.y;
 		push.sun[2] = sun.z;
 
-		float day = dayFactor(sun);
-		float clearR = 0.02f + (0.55f - 0.02f) * day, clearG = 0.03f + (0.72f - 0.03f) * day, clearB = 0.06f + (0.95f - 0.06f) * day;
 		VkClearValue depthClear;
 		depthClear.depthStencil = VkClearDepthStencilValue(1.0f, 0);
 		cmdBuffer.beginRenderPass(renderPass, sceneFramebuffer, VkRect2D(VkOffset2D(0, 0), renderExtent),
-			array(VkClearValue(VkClearColorValue([clearR, clearG, clearB, 1.0f])), VkClearValue(VkClearColorValue([1e6f, 0.0f, 0.0f, 0.0f])), depthClear), VkSubpassContents.VK_SUBPASS_CONTENTS_INLINE);
+			array(VkClearValue(VkClearColorValue([0.0f, 0.0f, 0.0f, 1.0f])), // the sky draws over it
+			 VkClearValue(VkClearColorValue([1e6f, 0.0f, 0.0f, 0.0f])), depthClear), VkSubpassContents.VK_SUBPASS_CONTENTS_INLINE);
+		SkyPush sky;
+		sky.forward = [camera.forward.x, camera.forward.y, camera.forward.z, tanf(camera.fov * 0.5f)];
+		sky.right = [camera.right.x, camera.right.y, camera.right.z, aspect];
+		sky.up = [camera.up.x, camera.up.y, camera.up.z, time];
+		sky.sun = [sun.x, sun.y, sun.z, 0.0f];
+		cmdBuffer.bindPipeline(skyPipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
+		cmdBuffer.pushConstants(skyLayout, VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT, 0, SkyPush.sizeof, &sky);
+		cmdBuffer.draw(3, 1, 0, 0);
+
 		cmdBuffer.bindPipeline(rasterPipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
 		cmdBuffer.pushConstants(rasterLayout, VkShaderStageFlagBits.VK_SHADER_STAGE_VERTEX_BIT | VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT, 0, RasterPush.sizeof, &push);
-		foreach (i; 0 .. drawCount) {
-			drawMesh(drawList[i]);
+		cmdBuffer.bindDescriptorSets(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS, rasterLayout, 0, array(rasterSet), []);
+		foreach (i; 0 .. opaqueList.count) {
+			drawMesh(opaqueList.items[i]);
 		}
 		drawMesh(playerMesh);
+		cmdBuffer.bindPipeline(waterPipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
+		foreach (i; 0 .. waterList.count) {
+			drawMesh(waterList.items[i]);
+		}
 		cmdBuffer.endRenderPass();
 		// the anti aliasing pass reads the attachments
 		cmdBuffer.pipelineBarrier(
@@ -835,7 +1197,9 @@ struct Renderer {
 			free(instances);
 			free(addresses);
 		}
-		void addInstance(GpuMesh* m) {
+		// mask 1: solid, mask 2: water (only seen by the camera rays)
+		void addInstance(GpuMesh* m, uint mask) {
+			if (count >= maxInstances) return;
 			ensureBlas(m);
 			VkAccelerationStructureInstanceKHR instance;
 			memset(&instance, 0, instance.sizeof);
@@ -843,18 +1207,21 @@ struct Renderer {
 			instance.transform.matrix[1][1] = 1.0f;
 			instance.transform.matrix[2][2] = 1.0f;
 			instance.instanceCustomIndex = count;
-			instance.mask = 0xFF;
+			instance.mask = mask;
 			instance.flags = cast(VkGeometryInstanceFlagsKHR) VkGeometryInstanceFlagBitsKHR.VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
 			instance.accelerationStructureReference = m.blasAddress;
 			instances[count] = instance;
 			addresses[count] = m.vertexBuffer.getDeviceAddress();
 			count++;
 		}
-		foreach (i; 0 .. drawCount) {
-			addInstance(drawList[i]);
+		foreach (i; 0 .. opaqueList.count) {
+			addInstance(opaqueList.items[i], 1);
+		}
+		foreach (i; 0 .. waterList.count) {
+			addInstance(waterList.items[i], 2);
 		}
 		bool playersVisible = playerMesh.vertexCount > 0;
-		if (playersVisible) addInstance(playerMesh);
+		if (playersVisible) addInstance(playerMesh, 1);
 		writeBuffer(instanceBuffer, instances, count * VkAccelerationStructureInstanceKHR.sizeof);
 		writeBuffer(meshTable, addresses, count * ulong.sizeof);
 

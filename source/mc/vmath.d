@@ -2,7 +2,7 @@ module mc.vmath;
 
 // Small vector/matrix helpers. Matrices are column major (like glsl).
 
-import core.stdc.math : sinf, cosf, tanf, sqrtf;
+import core.stdc.math : sinf, cosf, tanf, sqrtf, floorf;
 
 struct Vec3 {
 	float x = 0, y = 0, z = 0;
@@ -81,6 +81,26 @@ float smoothstep(float a, float b, float x) {
 	float t = (x - a) / (b - a);
 	t = t < 0 ? 0 : (t > 1 ? 1 : t);
 	return t * t * (3 - 2 * t);
+}
+
+// orthographic view of the shadow map: a square of 2 * radius around center, looking along -toLight.
+// The center is snapped to whole texels, otherwise the shadow edges shimmer while the camera moves
+Mat4 shadowMatrix(Vec3 toLight, Vec3 center, float radius, float depthRange, uint mapSize) {
+	Vec3 right = normalize(cross(Vec3(0, 0, 1), toLight)); // the sun is never exactly along z
+	Vec3 up = cross(toLight, right);
+	float texel = 2 * radius / mapSize;
+	float cr = floorf(dot(center, right) / texel) * texel;
+	float cu = floorf(dot(center, up) / texel) * texel;
+	float cd = dot(center, toLight);
+	Mat4 m;
+	foreach (i; 0 .. 16) m[i] = 0;
+	m[0] = right.x / radius; m[4] = right.y / radius; m[8] = right.z / radius; m[12] = -cr / radius;
+	m[1] = up.x / radius; m[5] = up.y / radius; m[9] = up.z / radius; m[13] = -cu / radius;
+	// depth 0 is closest to the light
+	float k = 0.5f / depthRange;
+	m[2] = -toLight.x * k; m[6] = -toLight.y * k; m[10] = -toLight.z * k; m[14] = 0.5f + cd * k;
+	m[15] = 1;
+	return m;
 }
 
 // direction to the sun, time in seconds. The day starts in the morning.

@@ -2,14 +2,17 @@ module mc.server;
 
 // Dedicated server. Configure with MC_PORT (default 25565), MC_SEED (default 1337) and MC_WORLD
 // (save file, default world.mcw, "none" disables saving).
-// Build (from source/): ldc2 -defaultlib= -debuglib= -preview=in -I. -i mc/server.d object.d -of=mcserver
+// Build (from source/): ldc2 -defaultlib= -debuglib= -preview=in -I. -Jmc/structures -i mc/server.d object.d -of=mcserver
 
 import functions;
 import utils;
 import mc.world;
+import mc.terrain;
 import mc.protocol;
 import mc.net;
 import mc.redstone;
+import mc.mechanics;
+import mc.server_commands : runCommand;
 import core.stdc.string : memset;
 import core.stdc.stdio : fflush, FILE, fopen, fclose, fread, fwrite;
 import mc.config;
@@ -28,6 +31,11 @@ struct ServerClient {
 	Vector!ulong sent; // chunks the client has
 }
 
+struct Fuse {
+	int x, y, z;
+	float left = 0; // seconds
+}
+
 struct Server {
 	Socket listener = invalidSocket;
 	World world;
@@ -36,9 +44,12 @@ struct Server {
 	float time = 0; // seconds, the sun position follows from it
 	float timeBroadcast = 0;
 	Redstone redstone;
+	Vector!Fuse fuses; // lit tnt
+	size_t fuseCount;
 	float simTimer = 0;
 	FILE* saveFile; // log of all block edits
 	ServerClient*[maxClients] clients;
+	bool commandsAllowed = true; // commands that change the world, MC_COMMANDS=0 turns them off
 
 	@disable this(ref return scope Server rhs);
 
@@ -47,17 +58,39 @@ struct Server {
 		if (c is null) {
 			c = world.getOrCreate(cx, cz);
 			generateChunk(*c, seed);
+			// redstone parts of generated structures
+			foreach (i; 0 .. chunkVolume) {
+				ubyte b = c.blocks[i];
+				if (isRedstonePart(b)) {
+					int x = i % chunkSize, z = (i / chunkSize) % chunkSize, y = i / (chunkSize * chunkSize);
+					redstone.blockChanged(cx * chunkSize + x, y, cz * chunkSize + z, b);
+				}
+			}
 		}
 		return c;
 	}
 
+	// the nearest dry column to the origin, searched in growing squares
 	void spawnPoint(out float x, out float y, out float z) {
-		x = 8.5f;
-		z = 8.5f;
-		chunkAt(0, 0);
+		int sx = 8, sz = 8;
+		search: foreach (radius; 0 .. 64) {
+			foreach (dz; -radius .. radius + 1) {
+				foreach (dx; -radius .. radius + 1) {
+					int cx = 8 + dx * 8, cz = 8 + dz * 8;
+					if (terrainHeight(cx, cz, seed) > seaLevel + 1) {
+						sx = cx;
+						sz = cz;
+						break search;
+					}
+				}
+			}
+		}
+		chunkAt(floorDiv(sx, chunkSize), floorDiv(sz, chunkSize));
 		int h = chunkHeight - 1;
-		while (h > 0 && !isSolid(world.getBlock(8, h, 8))) h--;
+		while (h > 0 && !isSolid(world.getBlock(sx, h, sz))) h--;
+		x = sx + 0.5f;
 		y = h + 1.01f;
+		z = sz + 0.5f;
 	}
 
 	bool start(ushort port) {
@@ -66,11 +99,135 @@ struct Server {
 		return listener != invalidSocket;
 	}
 
+	bool touchesWater(int x, int y, int z) {
+		return world.getBlock(x, y + 1, z) == Block.water || world.getBlock(x - 1, y, z) == Block.water || world.getBlock(x + 1, y, z) == Block.water
+			|| world.getBlock(x, y, z - 1) == Block.water || world.getBlock(x, y, z + 1) == Block.water;
+	}
+
 	// every block change goes through here so that the redstone parts are tracked
 	bool placeBlock(int x, int y, int z, ubyte b) {
 		if (!world.setBlock(x, y, z, b)) return false;
 		redstone.blockChanged(x, y, z, b);
 		return true;
+	}
+
+	// a change that did not come from the client's own prediction: apply, save and tell everybody
+	bool changeBlock(int x, int y, int z, ubyte b) {
+		chunkAt(floorDiv(x, chunkSize), floorDiv(z, chunkSize));
+		if (world.getBlock(x, y, z) == b || !placeBlock(x, y, z, b)) return false;
+		saveEdit(x, y, z, b);
+		broadcast(MsgType.blockUpdate, (ref Writer w) { w.i32(x); w.i32(y); w.i32(z); w.u8(b); });
+		return true;
+	}
+
+	void apply(ref Vector!Change changes) {
+		foreach (ch; changes) changeBlock(ch.x, ch.y, ch.z, ch.block);
+	}
+
+	// changes one block and whatever belongs to it (other half of a door or piston)
+	bool editBlock(int x, int y, int z, ubyte b) {
+		chunkAt(floorDiv(x, chunkSize), floorDiv(z, chunkSize));
+		if (world.getBlock(x, y, z) == b) return false;
+		Vector!Change changes;
+		if (!mc.mechanics.edit(world, x, y, z, b, changes)) return false;
+		apply(changes);
+		return true;
+	}
+
+	// pistons push and pull, doors swing, tnt is lit
+	void perform(ref const Action a) {
+		Vector!Change changes;
+		switch (a.kind) {
+			case ActionKind.extend: {
+				// load what the piston could reach into
+				foreach (d; directions) {
+					chunkAt(floorDiv(a.x + d[0] * (pushLimit + 1), chunkSize), floorDiv(a.z + d[2] * (pushLimit + 1), chunkSize));
+				}
+				extendPiston(world, a.x, a.y, a.z, changes);
+				break;
+			}
+			case ActionKind.retract: retractPiston(world, a.x, a.y, a.z, changes); break;
+			case ActionKind.openDoor: setDoor(world, a.x, a.y, a.z, true, changes); break;
+			case ActionKind.closeDoor: setDoor(world, a.x, a.y, a.z, false, changes); break;
+			case ActionKind.ignite:
+				if (world.getBlock(a.x, a.y, a.z) == Block.tnt) light(a.x, a.y, a.z, 2.5f);
+				break;
+			default: break;
+		}
+		apply(changes);
+	}
+
+	void light(int x, int y, int z, float seconds) {
+		changeBlock(x, y, z, Block.tntPrimed);
+		setFuse(x, y, z, seconds);
+	}
+
+	private void setFuse(int x, int y, int z, float seconds) {
+		if (fuseCount == fuses.length) fuses.resize(fuseCount + 16);
+		fuses[fuseCount++] = Fuse(x, y, z, seconds);
+	}
+
+	// counts the fuses down, called 10 times per second
+	void burnFuses(float dt) {
+		// lit tnt from the world file has no fuse yet
+		foreach (p; redstone.parts) {
+			ubyte b = world.getBlock(p.x, p.y, p.z);
+			if (b != Block.tntPrimed && b != Block.tntFlash) continue;
+			bool known = false;
+			foreach (i; 0 .. fuseCount) {
+				if (fuses[i].x == p.x && fuses[i].y == p.y && fuses[i].z == p.z) known = true;
+			}
+			if (!known) setFuse(p.x, p.y, p.z, 2.5f);
+		}
+		size_t i = 0;
+		while (i < fuseCount) {
+			Fuse f = fuses[i];
+			fuses[i].left -= dt;
+			ubyte b = world.getBlock(f.x, f.y, f.z);
+			bool lit = b == Block.tntPrimed || b == Block.tntFlash;
+			if (lit && fuses[i].left > 0) {
+				// blink
+				changeBlock(f.x, f.y, f.z, (cast(int) (fuses[i].left * 4) & 1) ? Block.tntFlash : Block.tntPrimed);
+				i++;
+				continue;
+			}
+			fuses[i] = fuses[--fuseCount];
+			if (lit) blowUp(f.x, f.y, f.z);
+		}
+	}
+
+	private void blowUp(int x, int y, int z) {
+		foreach (dz; -1 .. 2) {
+			foreach (dx; -1 .. 2) chunkAt(floorDiv(x, chunkSize) + dx, floorDiv(z, chunkSize) + dz);
+		}
+		changeBlock(x, y, z, Block.air);
+		Vector!Change destroyed, chain;
+		explode(world, x, y, z, destroyed, chain);
+		foreach (ch; destroyed) {
+			// (it may be gone already as the other half of something)
+			if (world.getBlock(ch.x, ch.y, ch.z) != Block.air) editBlock(ch.x, ch.y, ch.z, Block.air);
+		}
+		foreach (ch; chain) light(ch.x, ch.y, ch.z, 0.4f + (hash2(ch.x, ch.z, ch.y) % 100) / 150.0f);
+		float fx = x + 0.5f, fy = y + 0.5f, fz = z + 0.5f;
+		broadcast(MsgType.explosion, (ref Writer w) { w.f32(fx); w.f32(fy); w.f32(fz); });
+	}
+
+	// a line that everybody sees
+	void announce(const(char)[] a, const(char)[] b = null, const(char)[] c = null, const(char)[] d = null) {
+		char[255] line = void;
+		size_t n = 0;
+		void add(const(char)[] s) {
+			foreach (ch; s) {
+				if (n < line.length) line[n++] = (ch >= 32 && ch < 127) ? ch : '?';
+			}
+		}
+		add(a);
+		add(b);
+		add(c);
+		add(d);
+		const(char)[] text = line[0 .. n];
+		writeln(text);
+		broadcast(MsgType.chatMessage, (ref Writer w) { w.str(text); });
 	}
 
 	// ---- persistence: header "MCW1" + seed, then one record (x, y, z, block) per accepted edit ----
@@ -163,7 +320,9 @@ struct Server {
 		ServerClient* c = clients[slot];
 		clients[slot] = null;
 		if (c.joined) {
+			c.joined = false; // no messages to the connection that is closing
 			writeln("player ", c.id, " left");
+		announce(c.name[], " left the game");
 			uint id = c.id;
 			foreach (o; clients) {
 				if (o !is null && o.joined) {
@@ -232,6 +391,7 @@ struct Server {
 			}
 			const(char)[] myName = c.name[];
 			broadcast(MsgType.playerJoin, (ref Writer w) { w.u32(id); w.str(myName); }, c);
+			announce(myName, " joined the game");
 			return;
 		}
 		if (type == MsgType.position) {
@@ -244,15 +404,28 @@ struct Server {
 			c.z = z;
 			c.yaw = yaw;
 			c.pitch = pitch;
+		} else if (type == MsgType.chat) {
+			auto text = r.str();
+			if (!r.ok || text.length == 0) return;
+			if (text[0] == '/') {
+				writeln("player ", c.id, ": ", text);
+				runCommand(this, c, text);
+			} else {
+				announce("<", c.name[], "> ", text);
+			}
 		} else if (type == MsgType.interact) {
 			int x = r.i32(), y = r.i32(), z = r.i32();
 			if (!r.ok) return;
 			float dx = x + 0.5f - c.x, dy = y + 0.5f - (c.y + playerEye), dz = z + 0.5f - c.z;
 			if (dx * dx + dy * dy + dz * dz > 10.0f * 10.0f) return;
-			ubyte now = toggled(world.getBlock(x, y, z));
-			if (now != 0 && placeBlock(x, y, z, now)) {
-				saveEdit(x, y, z, now);
-				broadcast(MsgType.blockUpdate, (ref Writer w) { w.i32(x); w.i32(y); w.i32(z); w.u8(now); });
+			ubyte old = world.getBlock(x, y, z);
+			ubyte now = toggled(old);
+			if (now != 0) {
+				changeBlock(x, y, z, now);
+			} else if (isDoor(old)) {
+				Vector!Change changes;
+				setDoor(world, x, y, z, !doorOpen(old), changes);
+				apply(changes);
 			}
 		} else if (type == MsgType.setBlock) {
 			int x = r.i32(), y = r.i32(), z = r.i32();
@@ -267,9 +440,22 @@ struct Server {
 				return;
 			}
 			chunkAt(floorDiv(x, chunkSize), floorDiv(z, chunkSize));
-			if (placeBlock(x, y, z, b)) {
-				saveEdit(x, y, z, b);
-				broadcast(MsgType.blockUpdate, (ref Writer w) { w.i32(x); w.i32(y); w.i32(z); w.u8(b); });
+			// water does not flow, but it fills holes that are dug next to it
+			if (b == Block.air && y <= seaLevel && touchesWater(x, y, z)) b = Block.water;
+			// parts that only the server creates
+			bool allowed = !(isPistonOn(b) || isPistonHead(b) || (isDoor(b) && doorUpper(b)) || b == Block.tntPrimed || b == Block.tntFlash);
+			Vector!Change changes;
+			if (allowed && mc.mechanics.edit(world, x, y, z, b, changes)) {
+				foreach (i; 0 .. changes.length) {
+					auto ch = changes[i];
+					// the client has already placed the first one itself, tell everybody anyway
+					placeBlock(ch.x, ch.y, ch.z, ch.block);
+					saveEdit(ch.x, ch.y, ch.z, ch.block);
+					broadcast(MsgType.blockUpdate, (ref Writer w) { w.i32(ch.x); w.i32(ch.y); w.i32(ch.z); w.u8(ch.block); });
+				}
+			} else {
+				ubyte actual = world.getBlock(x, y, z);
+				c.connection.send(MsgType.blockUpdate, (ref Writer w) { w.i32(x); w.i32(y); w.i32(z); w.u8(actual); });
 			}
 		}
 	}
@@ -311,12 +497,15 @@ struct Server {
 
 	void simulateRedstone() {
 		Vector!Change changes;
-		redstone.step(world, changes);
+		Vector!Action actions;
+		redstone.step(world, changes, actions);
 		foreach (ch; changes) {
 			int x = ch.x, y = ch.y, z = ch.z;
 			ubyte b = ch.block;
 			broadcast(MsgType.blockUpdate, (ref Writer w) { w.i32(x); w.i32(y); w.i32(z); w.u8(b); });
 		}
+		foreach (a; actions) perform(a);
+		burnFuses(0.1f);
 	}
 
 	void tick() {
@@ -374,6 +563,7 @@ int main() {
 	uint seed = cast(uint) envInt("MC_SEED", 1337);
 	Server server;
 	server.seed = seed;
+	server.commandsAllowed = envString("MC_COMMANDS", "1") != "0";
 	server.time = 0;
 	auto worldPath = envString("MC_WORLD", "world.mcw");
 	if (worldPath != "none" && !server.openWorld(worldPath)) {

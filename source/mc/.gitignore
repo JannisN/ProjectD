@@ -1,1 +1,3 @@
 bin/
+# world files written by the server
+*.mcw

@@ -9,7 +9,7 @@ import mc.world;
 import core.stdc.string : memmove, memcpy;
 
 enum ushort defaultPort = 25565;
-enum uint protocolVersion = 3;
+enum uint protocolVersion = 6;
 enum float dayLength = 300.0f; // seconds of a full day
 enum int viewDistance = 6; // in chunks, radius
 enum size_t maxMessageSize = 1 << 20;
@@ -20,6 +20,7 @@ enum MsgType : ubyte {
 	position = 2, // f32 x, y, z, yaw, pitch
 	setBlock = 3, // i32 x, i32 y, i32 z, u8 block
 	interact = 4, // i32 x, i32 y, i32 z (right click on a lever)
+	chat = 5, // string text, lines starting with / are commands
 
 	// server -> client
 	welcome = 32, // u32 playerId, u32 seed, f32 x, y, z (spawn), f32 time of day
@@ -30,6 +31,9 @@ enum MsgType : ubyte {
 	playerPos = 37, // u32 id, f32 x, y, z, yaw, pitch
 	disconnect = 38, // string reason
 	timeUpdate = 39, // f32 time in seconds
+	chatMessage = 40, // string line to show in the chat
+	teleport = 41, // f32 x, y, z
+	explosion = 42, // f32 x, y, z
 }
 
 // growable byte buffer
