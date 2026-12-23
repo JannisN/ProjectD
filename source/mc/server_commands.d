@@ -4,6 +4,8 @@ module mc.server_commands;
 // MC_COMMANDS=0 turns off the ones that change the world.
 
 import mc.entity;
+import mc.items;
+import mc.server_survival : setMode;
 import core.stdc.math : sinf, cosf;
 import functions;
 import utils;
@@ -27,13 +29,6 @@ void reply(Args...)(ServerClient* c, const(char)* format, Args args) {
 	c.connection.send(MsgType.chatMessage, (ref Writer w) { w.str(text); });
 }
 
-private void teleport(ServerClient* c, float x, float y, float z) {
-	c.x = x;
-	c.y = y;
-	c.z = z;
-	c.connection.send(MsgType.teleport, (ref Writer w) { w.f32(x); w.f32(y); w.f32(z); });
-}
-
 // y above the highest block of a column
 private float surface(ref Server server, int x, int z) {
 	server.chunkAt(floorDiv(x, chunkSize), floorDiv(z, chunkSize));
@@ -45,7 +40,7 @@ private float surface(ref Server server, int x, int z) {
 void runCommand(ref Server server, ServerClient* c, const(char)[] line) {
 	Command cmd = parseCommand(line);
 	auto name = cmd.name;
-	bool changes = name == "time" || name == "tp" || name == "spawn" || name == "setblock" || name == "fill" || name == "summon";
+	bool changes = name == "time" || name == "tp" || name == "spawn" || name == "setblock" || name == "fill" || name == "summon" || name == "give" || name == "gamemode";
 	// asking for the time changes nothing
 	if (name == "time" && cmd.count == 0) changes = false;
 	if (changes && !server.commandsAllowed) {
@@ -61,7 +56,12 @@ void runCommand(ref Server server, ServerClient* c, const(char)[] line) {
 		reply(c, "/list  /seed  /time [day|noon|night|midnight|seconds]  /spawn");
 		reply(c, "/tp <player>  /tp <x> <z>  /tp <x> <y> <z>  (~ is your position)");
 		reply(c, "/setblock <x> <y> <z> <block>  /fill <from x y z> <to x y z> <block>");
-		reply(c, "/locate <watchtower|cabin|village|dungeon>  /summon <human>");
+		reply(c, "/locate <watchtower|cabin|village|dungeon>  /summon <human|sheep|pig|chicken|zombie|minecart>");
+		reply(c, "/gamemode <creative|survival> [player]  /give <item> [count]");
+	} else if (name == "gamemode") {
+		gameMode(server, c, cmd);
+	} else if (name == "give") {
+		give(server, c, cmd);
 	} else if (name == "summon") {
 		summon(server, c, cmd);
 	} else if (name == "list") {
@@ -75,7 +75,7 @@ void runCommand(ref Server server, ServerClient* c, const(char)[] line) {
 	} else if (name == "spawn") {
 		float x, y, z;
 		server.spawnPoint(x, y, z);
-		teleport(c, x, y, z);
+		server.teleport(c, x, y, z);
 	} else if (name == "tp") {
 		teleportCommand(server, c, cmd);
 	} else if (name == "setblock") {
@@ -97,13 +97,56 @@ void runCommand(ref Server server, ServerClient* c, const(char)[] line) {
 	}
 }
 
+private void gameMode(ref Server server, ServerClient* c, ref const Command cmd) {
+	bool survival = cmd.count >= 1 && cmd.args[0] == "survival";
+	if (cmd.count < 1 || cmd.count > 2 || (!survival && cmd.args[0] != "creative")) {
+		reply(c, "usage: /gamemode <creative|survival> [player]");
+		return;
+	}
+	ServerClient* who = c;
+	if (cmd.count == 2) {
+		who = null;
+		foreach (o; server.clients) {
+			if (o !is null && o.joined && o.name[] == cmd.args[1]) who = o;
+		}
+		if (who is null) {
+			reply(c, "no player with that name");
+			return;
+		}
+	}
+	setMode(server, who, survival ? GameMode.survival : GameMode.creative);
+	server.announce(who.name[], survival ? " plays in survival mode" : " plays in creative mode");
+}
+
+private void give(ref Server server, ServerClient* c, ref const Command cmd) {
+	float count = 1;
+	ubyte item;
+	if (cmd.count < 1 || cmd.count > 2 || !itemByName(cmd.args[0], item) || (cmd.count == 2 && !parseNumber(cmd.args[1], count)) || !(count >= 1 && count <= 640)) {
+		reply(c, "usage: /give <item> [count], names like planks, torch, coal, ironPickaxe, minecart");
+		return;
+	}
+	if (c.survivor.mode != GameMode.survival) {
+		reply(c, "only in the survival mode, in creative mode everything is in the inventory");
+		return;
+	}
+	int left = cast(int) count;
+	while (left > 0) {
+		int n = left < maxStack(item) ? left : maxStack(item);
+		int over = c.survivor.inventory.add(Stack(item, cast(ubyte) n));
+		left -= n - over;
+		if (over > 0) break;
+	}
+	c.survivor.inventoryChanged = true;
+	reply(c, left > 0 ? "the inventory is full" : "done");
+}
+
 private void summon(ref Server server, ServerClient* c, ref const Command cmd) {
 	int kind = -1;
-	foreach (i; 0 .. EntityKind.count) {
+	foreach (i; 0 .. EntityKind.item) {
 		if (cmd.count == 1 && entityTypes[i].name == cmd.args[0]) kind = i;
 	}
 	if (kind < 0) {
-		reply(c, "usage: /summon <human>");
+		reply(c, "usage: /summon <human|sheep|pig|chicken|zombie|minecart>");
 		return;
 	}
 	// two blocks in front of the player
@@ -136,7 +179,7 @@ private void teleportCommand(ref Server server, ServerClient* c, ref const Comma
 	if (cmd.count == 1) {
 		foreach (o; server.clients) {
 			if (o !is null && o.joined && o.name[] == cmd.args[0]) {
-				teleport(c, o.x, o.y, o.z);
+				server.teleport(c, o.x, o.y, o.z);
 				return;
 			}
 		}
@@ -156,7 +199,7 @@ private void teleportCommand(ref Server server, ServerClient* c, ref const Comma
 	}
 	import core.stdc.math : floorf;
 	if (cmd.count == 2) y = surface(server, cast(int) floorf(x), cast(int) floorf(z));
-	teleport(c, x, y, z);
+	server.teleport(c, x, y, z);
 }
 
 private void fill(ref Server server, ServerClient* c, ref const Command cmd) {

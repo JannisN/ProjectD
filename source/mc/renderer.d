@@ -25,7 +25,7 @@ enum uint maxInstances = 4096; // enough for the largest render distance
 enum uint maxPlayerVertices = 64 * 1024; // the models of players and entities, rebuilt every frame
 enum float nearPlane = 0.05f;
 enum float farPlane = 400.0f;
-enum uint maxHudVertices = 131072;
+enum uint maxHudVertices = 393216; // the inventory of the survival mode is full of icons
 enum uint shadowMapSize = 2048;
 enum float shadowRadius = 64.0f; // blocks around the camera that have shadows
 
@@ -51,8 +51,9 @@ struct RasterPush {
 	float[16] viewProj;
 	float[4] camPos;
 	float[4] sun;
+	uint[4] settings; // set of textures
 }
-static assert(RasterPush.sizeof == 96);
+static assert(RasterPush.sizeof == 112); // (every device allows 128)
 
 // see shaders/sky.frag
 struct SkyPush {
@@ -91,7 +92,7 @@ struct FrameParams {
 	float[4] prevUp;
 	float[4] sun;
 	uint[4] misc; // frame number, bounces, width, height
-	uint[4] settings; // discard history, maximum history length
+	uint[4] settings; // discard history, maximum history length, set of textures
 	uint[4] target; // size of the output image, discard the anti aliasing history
 }
 
@@ -124,6 +125,7 @@ struct Renderer {
 	VkExtent2D renderExtent; // scene resolution
 	float renderScale = 1.0f;
 	bool taaEnabled = true;
+	uint textures = 1; // 0: 8 x 8, 1: 16 x 16, 2: 128 x 128 texels per block, see shaders/detail.glsl
 
 	Instance instance;
 	Device device;
@@ -909,7 +911,9 @@ struct Renderer {
 				VkVertexInputAttributeDescription(0, 0, VkFormat.VK_FORMAT_R32G32B32_SFLOAT, 0),
 				VkVertexInputAttributeDescription(1, 0, VkFormat.VK_FORMAT_R32G32B32_SFLOAT, float.sizeof * 3),
 				VkVertexInputAttributeDescription(2, 0, VkFormat.VK_FORMAT_R32_SFLOAT, float.sizeof * 6),
-				VkVertexInputAttributeDescription(3, 0, VkFormat.VK_FORMAT_R16G16_UNORM, float.sizeof * 7) // sky and block light
+				VkVertexInputAttributeDescription(3, 0, VkFormat.VK_FORMAT_R16G16_UNORM, float.sizeof * 7), // sky and block light
+				VkVertexInputAttributeDescription(4, 0, VkFormat.VK_FORMAT_R32G32B32_SFLOAT, float.sizeof * 8), // texture coordinates
+				VkVertexInputAttributeDescription(5, 0, VkFormat.VK_FORMAT_R32_UINT, float.sizeof * 11) // material
 			)
 		);
 		auto inputAssembly = inputAssemblyState(VkPrimitiveTopology.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false);
@@ -1032,6 +1036,7 @@ struct Renderer {
 		params.misc[3] = renderExtent.height;
 		params.settings[0] = resetHistory ? 1 : 0;
 		params.settings[1] = maxHistory < 1 ? 1 : maxHistory;
+		params.settings[2] = textures;
 		params.target[0] = extent.width;
 		params.target[1] = extent.height;
 		params.target[2] = resetTaa ? 1 : 0;
@@ -1155,7 +1160,6 @@ struct Renderer {
 			drawMesh(shadowList.items[i]);
 		}
 		drawMesh(playerMesh); // players and entities
-		drawMesh(playerMesh);
 		cmdBuffer.endRenderPass();
 	}
 
@@ -1170,6 +1174,7 @@ struct Renderer {
 		push.sun[1] = sun.y;
 		push.sun[2] = sun.z;
 		push.sun[3] = fogEnd;
+		push.settings[0] = textures;
 
 		VkClearValue depthClear;
 		depthClear.depthStencil = VkClearDepthStencilValue(1.0f, 0);

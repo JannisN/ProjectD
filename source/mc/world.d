@@ -51,7 +51,15 @@ enum Block : ubyte {
 	stickyPistonDown, stickyPistonUp, stickyPistonNorth, stickyPistonSouth, stickyPistonWest, stickyPistonEast,
 	stickyPistonOnDown, stickyPistonOnUp, stickyPistonOnNorth, stickyPistonOnSouth, stickyPistonOnWest, stickyPistonOnEast,
 	stickyPistonHeadDown, stickyPistonHeadUp, stickyPistonHeadNorth, stickyPistonHeadSouth, stickyPistonHeadWest, stickyPistonHeadEast,
-	count // keep last
+	torch,
+	// rails: straight, uphill towards a direction, and curves that connect two directions
+	railNorthSouth, railEastWest, railUpEast, railUpWest, railUpNorth, railUpSouth, railSouthEast, railSouthWest, railNorthWest, railNorthEast,
+	// powered rails have no curves
+	poweredRailNorthSouth, poweredRailEastWest, poweredRailUpEast, poweredRailUpWest, poweredRailUpNorth, poweredRailUpSouth,
+	poweredRailOnNorthSouth, poweredRailOnEastWest, poweredRailOnUpEast, poweredRailOnUpWest, poweredRailOnUpNorth, poweredRailOnUpSouth,
+	coalOre, ironOre, redstoneOre,
+	craftingTable, furnace, // recipes that need them work close to them, see items.d
+	count // keep last, below 200 (items.d continues there)
 }
 
 // it can be aimed at and broken
@@ -75,6 +83,8 @@ ubyte lightEmission(ubyte block) {
 	switch (block) {
 		case Block.lamp, Block.redstoneLampOn: return 15;
 		case Block.inverterOn: return 7;
+		case Block.torch: return 14;
+		case Block.furnace: return 7;
 		default: return 0;
 	}
 }
@@ -110,6 +120,16 @@ ubyte makeDoor(int facing, bool open, bool upper) {
 
 bool isTnt(ubyte b) { return b >= Block.tnt && b <= Block.tntFlash; }
 
+bool isRail(ubyte b) { return b >= Block.railNorthSouth && b <= Block.poweredRailOnUpSouth; }
+bool isPoweredRail(ubyte b) { return b >= Block.poweredRailNorthSouth && b <= Block.poweredRailOnUpSouth; }
+bool railIsOn(ubyte b) { return b >= Block.poweredRailOnNorthSouth && b <= Block.poweredRailOnUpSouth; }
+
+// needs a block with collision below it
+bool needsGround(ubyte b) { return b == Block.torch || isRail(b); }
+
+// drops down if there is nothing below it
+bool isFalling(ubyte b) { return b == Block.sand; }
+
 // the block after turning it by quarter turns (north to east), for rotated structures
 ubyte rotateBlock(ubyte b, int turns) {
 	if (turns == 0) return b;
@@ -120,6 +140,14 @@ ubyte rotateBlock(ubyte b, int turns) {
 		foreach (i; 0 .. 4) {
 			if (clockwise[i] == facing) return cast(ubyte) (b - facing + clockwise[(i + turns) & 3]);
 		}
+	}
+	if (isRail(b)) {
+		// what the shapes become after a quarter turn
+		static immutable int[10] turned = [1, 0, 5, 4, 2, 3, 7, 8, 9, 6];
+		int first = railIsOn(b) ? Block.poweredRailOnNorthSouth : isPoweredRail(b) ? Block.poweredRailNorthSouth : Block.railNorthSouth;
+		int shape = b - first;
+		foreach (i; 0 .. turns & 3) shape = turned[shape];
+		return cast(ubyte) (first + shape);
 	}
 	return b;
 }
@@ -152,6 +180,11 @@ private float[3][Block.count] makeColors() {
 	c[Block.tnt] = [0.75f, 0.10f, 0.07f];
 	c[Block.tntPrimed] = [0.75f, 0.10f, 0.07f];
 	c[Block.tntFlash] = [0.95f, 0.95f, 0.95f];
+	c[Block.torch] = [1.00f, 0.70f, 0.25f];
+	foreach (b; Block.railNorthSouth .. Block.poweredRailOnUpSouth + 1) c[b] = [0.45f, 0.42f, 0.40f];
+	c[Block.coalOre] = c[Block.ironOre] = c[Block.redstoneOre] = [0.50f, 0.50f, 0.52f];
+	c[Block.craftingTable] = [0.62f, 0.44f, 0.24f];
+	c[Block.furnace] = [0.40f, 0.40f, 0.41f];
 	return c;
 }
 static immutable float[3][Block.count] blockColors = makeColors();
@@ -172,16 +205,14 @@ private string[Block.count] makeNames() {
 	foreach (b; 21 .. cast(int) Block.count) {
 		ubyte u = cast(ubyte) b;
 		n[b] = isPiston(u) ? (isStickyPiston(u) ? "sticky piston" : "piston") : isPistonOn(u) ? "piston (extended)" : isPistonHead(u) ? "piston head"
-			: isDoor(u) ? (doorOpen(u) ? "door (open)" : "door") : u == Block.tnt ? "tnt" : "tnt (lit)";
+			: isDoor(u) ? (doorOpen(u) ? "door (open)" : "door") : u == Block.tnt ? "tnt" : u == Block.torch ? "torch"
+			: isTnt(u) ? "tnt (lit)" : isRail(u) ? (isPoweredRail(u) ? (railIsOn(u) ? "powered rail (on)" : "powered rail") : "rail")
+			: u == Block.coalOre ? "coal ore" : u == Block.ironOre ? "iron ore" : u == Block.redstoneOre ? "redstone ore"
+			: u == Block.craftingTable ? "crafting table" : "furnace";
 	}
 	return n;
 }
 static immutable string[Block.count] blockNames = makeNames();
-
-// what can be picked in the inventory, pistons and doors are turned when they are placed
-static immutable ubyte[20] itemBlocks = [Block.grass, Block.dirt, Block.stone, Block.cobblestone, Block.wood, Block.leaves, Block.sand,
-	Block.planks, Block.snow, Block.water, Block.lamp, Block.redstoneBlock, Block.leverOff, Block.wireOff, Block.redstoneLampOff,
-	Block.inverterOff, Block.pistonUp, Block.stickyPistonUp, Block.doorSouth, Block.tnt];
 
 int floorDiv(int a, int b) {
 	int q = a / b;

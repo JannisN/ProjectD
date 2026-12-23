@@ -9,7 +9,7 @@ import mc.world;
 import core.stdc.string : memmove, memcpy;
 
 enum ushort defaultPort = 25565;
-enum uint protocolVersion = 8;
+enum uint protocolVersion = 10;
 enum float dayLength = 1200.0f; // seconds of a full day (20 minutes)
 // how far a player sees, in chunks (radius). Every client chooses its own
 enum int defaultViewDistance = 6;
@@ -20,6 +20,12 @@ int clampViewDistance(int d) {
 }
 enum size_t maxMessageSize = 1 << 20;
 
+enum GameMode : ubyte { creative, survival }
+
+// eyes of a rider relative to those of somebody who stands where the minecart is
+enum float riderOffset = -0.35f;
+
+// (described in documentation/protocol.md)
 enum MsgType : ubyte {
 	// client -> server
 	hello = 1, // u32 protocolVersion, string name
@@ -28,6 +34,16 @@ enum MsgType : ubyte {
 	interact = 4, // i32 x, i32 y, i32 z (right click on a lever)
 	chat = 5, // string text, lines starting with / are commands
 	viewDistance = 6, // u8 chunks, how far the server has to send the world
+	hitEntity = 7, // u32 id (left click on an entity)
+	interactEntity = 8, // u32 id: sit down in a minecart, 0: get out
+	steer = 9, // f32 forward, -1 .. 1: the rider pushes the minecart
+	selectSlot = 10, // u8 slot of the hotbar that is in the hand
+	useItem = 11, // u8 item, i32 x, y, z: eat it, or put a minecart onto the rail there
+	startBreak = 12, // i32 x, y, z: survival mode, setBlock with air follows when enough time has passed
+	moveSlot = 13, // u8 from, u8 to, u8 1 = only one piece
+	craft = 14, // u8 index into recipes (items.d)
+	dropItem = 15, // u8 slot, u8 1 = the whole stack
+	respawn = 16, // (empty) after dying
 
 	// server -> client
 	welcome = 32, // u32 playerId, u32 seed, f32 x, y, z (spawn), f32 time of day
@@ -43,7 +59,13 @@ enum MsgType : ubyte {
 	explosion = 42, // f32 x, y, z
 	entitySpawn = 43, // u32 id, u8 kind, u32 look, f32 x, y, z, yaw
 	entityMove = 44, // u32 id, f32 x, y, z, yaw
-	entityRemove = 45, // u32 id
+	entityRemove = 45, // u32 id, u8 reason: 0 vanished, 1 died, 2 collected
+	mount = 46, // u32 id of the minecart in which the player sits now, 0: none
+	gameMode = 47, // u8 GameMode
+	health = 48, // u8 health, u8 food (0 .. 20), u8 seconds of air. Health 0: dead
+	inventory = 49, // 36 times u8 item, u8 count, u8 wear
+	knock = 50, // f32 dx, dy, dz: speed that is added to the player
+	entityHurt = 51, // u32 id
 }
 
 // growable byte buffer

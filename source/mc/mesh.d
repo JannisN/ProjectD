@@ -7,6 +7,8 @@ import functions;
 import utils;
 import mc.world;
 import mc.models;
+import mc.items;
+import mc.redstone : isRedstonePart;
 import mc.entity;
 import mc.light;
 import mc.vmath;
@@ -20,13 +22,46 @@ struct Vertex {
 	// sky and block light (see light.d), 65535 = 15. Rasterizer only
 	ushort sky = 65535;
 	ushort blockLight = 0;
+	// where the texture is looked up (shaders/detail.glsl) and which one. Filled in by VertexBuilder.push
+	float tx = 0, ty = 0, tz = 0;
+	uint material = 0;
 }
-static assert(Vertex.sizeof == 32);
+static assert(Vertex.sizeof == 48);
+
+// the same numbers as in shaders/detail.glsl
+enum Material : uint {
+	plain, grass, dirt, stone, cobble, wood, leaves, sand, planks, snow, cloth, skin, hair, metal, wool, coalOre, ironOre, redstoneOre,
+}
+
+Material materialOf(ubyte block) {
+	if (isDoor(block)) return Material.planks;
+	if (isRail(block)) return Material.plain;
+	switch (block) {
+		case Block.grass: return Material.grass;
+		case Block.dirt: return Material.dirt;
+		case Block.stone: return Material.stone;
+		case Block.cobblestone: return Material.cobble;
+		case Block.wood: return Material.wood;
+		case Block.leaves: return Material.leaves;
+		case Block.sand: return Material.sand;
+		case Block.planks: return Material.planks;
+		case Block.snow: return Material.snow;
+		case Block.coalOre: return Material.coalOre;
+		case Block.ironOre: return Material.ironOre;
+		case Block.redstoneOre: return Material.redstoneOre;
+		case Block.craftingTable: return Material.planks;
+		case Block.furnace: return Material.stone;
+		case Block.redstoneBlock: return Material.metal;
+		case Block.tnt, Block.tntPrimed, Block.tntFlash: return Material.cloth;
+		default: return Material.plain;
+	}
+}
 
 struct VertexBuilder {
 	Vertex* data;
 	size_t length;
 	size_t capacity;
+	uint material; // of the vertices that are added
 
 	@disable this(ref return scope VertexBuilder rhs);
 	~this() {
@@ -44,6 +79,11 @@ struct VertexBuilder {
 			data = d;
 			capacity = n;
 		}
+		// the texture stays where the vertex was created, also if a model is turned afterwards
+		v.tx = v.x;
+		v.ty = v.y;
+		v.tz = v.z;
+		v.material = material;
 		data[length++] = v;
 	}
 	const(Vertex)[] slice() {
@@ -162,6 +202,7 @@ void meshChunk(ref World world, Chunk* chunk, ref LightEngine light, ref VertexB
 					continue;
 				}
 				bool emissive = blockEmissive[b];
+				out_.material = materialOf(b);
 				float v = variation(wx, y, wz);
 				float r = blockColors[b][0] * v, g = blockColors[b][1] * v, bl = blockColors[b][2] * v;
 				// emissive blocks are marked with negative colors
@@ -237,8 +278,7 @@ private uint connectionsOf(ref World world, ubyte block, int x, int y, int z) {
 	bool wire = block == Block.wireOff || block == Block.wireOn;
 	bool connects(int nx, int ny, int nz) {
 		ubyte n = world.getBlock(nx, ny, nz);
-		// every redstone part has a model
-		return wire ? hasModel(n) : n == Block.wireOff || n == Block.wireOn;
+		return wire ? isRedstonePart(n) : n == Block.wireOff || n == Block.wireOn;
 	}
 	uint c = 0;
 	if (connects(x - 1, y, z)) c |= connectWest;
@@ -259,6 +299,7 @@ private void meshModel(ref World world, ref LightEngine light, ubyte block, int 
 	ModelBox[maxModelBoxes] boxes;
 	int count = blockModel(block, connectionsOf(world, block, x, y, z), boxes);
 	float v = variation(x, y, z);
+	out_.material = materialOf(block);
 	foreach (ref box; boxes[0 .. count]) {
 		// emissive parts are marked with negative colors
 		float k = box.emissive ? -1.0f : v;
@@ -267,7 +308,7 @@ private void meshModel(ref World world, ref LightEngine light, ubyte block, int 
 			// faces on the border of the voxel are invisible if a full block is next to them
 			int axis = f / 2;
 			bool positive = (f & 1) == 0;
-			if (box.tiltSin == 0 && (positive ? box.hi[axis] >= 16 : box.lo[axis] <= 0)) {
+			if (!box.rotated() && (positive ? box.hi[axis] >= 16 : box.lo[axis] <= 0)) {
 				int[3] n = [x, y, z];
 				n[axis] += positive ? 1 : -1;
 				if (isOpaqueCube(world.getBlock(n[0], n[1], n[2]))) continue;
@@ -295,8 +336,9 @@ private void meshModel(ref World world, ref LightEngine light, ubyte block, int 
 
 // a box of a model in its own coordinates (facing -z, feet at 0), turned by angle around the x axis
 // through the joint at height pivot
-private void limb(ref VertexBuilder out_, Vec3 lo, Vec3 hi, float[3] color, float pivot = 0, float angle = 0) {
+private void limb(ref VertexBuilder out_, Material material, Vec3 lo, Vec3 hi, float[3] color, float pivot = 0, float angle = 0) {
 	import core.stdc.math : sinf, cosf;
+	out_.material = material;
 	size_t start = out_.length;
 	pushBox(out_, lo, hi, color[0], color[1], color[2]);
 	if (angle == 0) return;
@@ -309,46 +351,212 @@ private void limb(ref VertexBuilder out_, Vec3 lo, Vec3 hi, float[3] color, floa
 	}
 }
 
-private void human(ref VertexBuilder out_, uint look, float phase, float swing) {
+private void human(ref VertexBuilder out_, uint look, float phase, float swing, bool zombie = false) {
 	import core.stdc.math : sinf;
 	static immutable float[3][4] skins = [[0.87f, 0.68f, 0.52f], [0.72f, 0.50f, 0.33f], [0.45f, 0.29f, 0.18f], [0.93f, 0.76f, 0.63f]];
 	static immutable float[3][6] shirts = [[0.70f, 0.12f, 0.10f], [0.10f, 0.45f, 0.20f], [0.12f, 0.25f, 0.65f], [0.85f, 0.65f, 0.10f], [0.55f, 0.20f, 0.55f], [0.85f, 0.85f, 0.82f]];
 	static immutable float[3][4] trousers = [[0.12f, 0.17f, 0.40f], [0.20f, 0.20f, 0.22f], [0.35f, 0.25f, 0.14f], [0.45f, 0.42f, 0.32f]];
 	static immutable float[3][4] hairs = [[0.10f, 0.07f, 0.04f], [0.35f, 0.18f, 0.06f], [0.80f, 0.60f, 0.22f], [0.45f, 0.45f, 0.46f]];
 	float[3] skin = skins[look % 4], shirt = shirts[(look >> 4) % 6], pants = trousers[(look >> 8) % 4], hair = hairs[(look >> 12) % 4];
-	enum float[3] shoe = [0.13f, 0.09f, 0.06f], white = [0.92f, 0.92f, 0.92f], eye = [0.10f, 0.14f, 0.30f], mouth = [0.45f, 0.18f, 0.15f];
+	enum float[3] shoe = [0.13f, 0.09f, 0.06f], mouth = [0.45f, 0.18f, 0.15f];
+	float[3] white = [0.92f, 0.92f, 0.92f], eye = [0.10f, 0.14f, 0.30f];
+	if (zombie) {
+		skin = [0.30f, 0.50f, 0.26f];
+		shirt = [0.13f, 0.38f, 0.40f];
+		pants = [0.20f, 0.18f, 0.38f];
+		hair = [0.16f, 0.28f, 0.14f];
+		white = [0.05f, 0.05f, 0.05f];
+		eye = [0.45f, 0.05f, 0.04f];
+	}
 	float a = sinf(phase) * 0.75f * swing;
 	// legs, one forward and one back
 	foreach (side; 0 .. 2) {
 		float x = side == 0 ? -0.23f : 0.01f, angle = side == 0 ? a : -a;
-		limb(out_, Vec3(x, 0.12f, -0.11f), Vec3(x + 0.22f, 0.75f, 0.11f), pants, 0.75f, angle);
-		limb(out_, Vec3(x - 0.005f, 0.0f, -0.14f), Vec3(x + 0.225f, 0.12f, 0.115f), shoe, 0.75f, angle);
+		limb(out_, Material.cloth, Vec3(x, 0.12f, -0.11f), Vec3(x + 0.22f, 0.75f, 0.11f), pants, 0.75f, angle);
+		limb(out_, Material.plain, Vec3(x - 0.005f, 0.0f, -0.14f), Vec3(x + 0.225f, 0.12f, 0.115f), shoe, 0.75f, angle);
 	}
-	limb(out_, Vec3(-0.24f, 0.75f, -0.13f), Vec3(0.24f, 1.38f, 0.13f), shirt);
+	limb(out_, Material.cloth, Vec3(-0.24f, 0.75f, -0.13f), Vec3(0.24f, 1.38f, 0.13f), shirt);
 	// arms swing against the legs: sleeve and hand
 	foreach (side; 0 .. 2) {
 		float x = side == 0 ? -0.40f : 0.24f, angle = side == 0 ? -a : a;
-		limb(out_, Vec3(x, 1.00f, -0.09f), Vec3(x + 0.16f, 1.38f, 0.09f), shirt, 1.30f, angle);
-		limb(out_, Vec3(x + 0.01f, 0.73f, -0.08f), Vec3(x + 0.15f, 1.00f, 0.08f), skin, 1.30f, angle);
+		if (zombie) angle = 1.45f + angle * 0.12f; // stretched out to the front
+		limb(out_, Material.cloth, Vec3(x, 1.00f, -0.09f), Vec3(x + 0.16f, 1.38f, 0.09f), shirt, 1.30f, angle);
+		limb(out_, Material.skin, Vec3(x + 0.01f, 0.73f, -0.08f), Vec3(x + 0.15f, 1.00f, 0.08f), skin, 1.30f, angle);
 	}
 	// head, hair on top and at the back, face in front
-	limb(out_, Vec3(-0.22f, 1.38f, -0.22f), Vec3(0.22f, 1.80f, 0.22f), skin);
-	limb(out_, Vec3(-0.235f, 1.72f, -0.235f), Vec3(0.235f, 1.84f, 0.235f), hair);
-	limb(out_, Vec3(-0.235f, 1.46f, 0.12f), Vec3(0.235f, 1.72f, 0.235f), hair);
+	limb(out_, Material.skin, Vec3(-0.22f, 1.38f, -0.22f), Vec3(0.22f, 1.80f, 0.22f), skin);
+	limb(out_, Material.hair, Vec3(-0.235f, 1.72f, -0.235f), Vec3(0.235f, 1.84f, 0.235f), hair);
+	limb(out_, Material.hair, Vec3(-0.235f, 1.46f, 0.12f), Vec3(0.235f, 1.72f, 0.235f), hair);
 	foreach (side; 0 .. 2) {
 		float x = side == 0 ? -0.14f : 0.04f;
-		limb(out_, Vec3(x, 1.57f, -0.225f), Vec3(x + 0.10f, 1.63f, -0.22f), white);
-		limb(out_, Vec3(x + (side == 0 ? 0.05f : 0.0f), 1.57f, -0.23f), Vec3(x + (side == 0 ? 0.10f : 0.05f), 1.63f, -0.225f), eye);
+		limb(out_, Material.plain, Vec3(x, 1.57f, -0.225f), Vec3(x + 0.10f, 1.63f, -0.22f), white);
+		limb(out_, Material.plain, Vec3(x + (side == 0 ? 0.05f : 0.0f), 1.57f, -0.23f), Vec3(x + (side == 0 ? 0.10f : 0.05f), 1.63f, -0.225f), eye);
 	}
-	limb(out_, Vec3(-0.07f, 1.46f, -0.225f), Vec3(0.07f, 1.49f, -0.22f), mouth);
+	limb(out_, Material.plain, Vec3(-0.07f, 1.46f, -0.225f), Vec3(0.07f, 1.49f, -0.22f), mouth);
 }
 
-// the model of an entity, see entity.d. phase and swing animate the steps, sky, glow: light where it is (0..15)
-void meshEntity(ref VertexBuilder out_, ubyte kind, uint look, float x, float y, float z, float yaw, float phase, float swing, int sky, int glow) {
+// four legs that move in pairs, from the ground up to height
+private void legs(ref VertexBuilder out_, Material material, float[3] color, float x, float front, float back, float width, float height, float phase, float swing) {
+	import core.stdc.math : sinf;
+	float a = sinf(phase * 1.4f) * 0.6f * swing;
+	foreach (i; 0 .. 4) {
+		float px = (i & 1) ? x - width : -x, pz = (i & 2) ? back : front;
+		float angle = ((i & 1) ^ (i >> 1)) ? a : -a;
+		// swinging around the hip, which is at z = pz
+		size_t start = out_.length;
+		limb(out_, material, Vec3(px, 0, -width * 0.5f), Vec3(px + width, height, width * 0.5f), color, height, angle);
+		foreach (k; start .. out_.length) out_.data[k].z += pz;
+	}
+}
+
+private void sheep(ref VertexBuilder out_, uint look, float phase, float swing) {
+	static immutable float[3][4] wools = [[0.90f, 0.90f, 0.86f], [0.88f, 0.86f, 0.80f], [0.30f, 0.25f, 0.22f], [0.62f, 0.60f, 0.58f]];
+	float[3] wool = wools[look % 8 < 5 ? 0 : (look % 8) - 4];
+	enum float[3] skin = [0.62f, 0.48f, 0.38f], black = [0.05f, 0.05f, 0.05f];
+	legs(out_, Material.skin, skin, 0.27f, -0.27f, 0.30f, 0.16f, 0.45f, phase, swing);
+	limb(out_, Material.wool, Vec3(-0.34f, 0.40f, -0.42f), Vec3(0.34f, 1.00f, 0.50f), wool);
+	limb(out_, Material.skin, Vec3(-0.18f, 0.72f, -0.72f), Vec3(0.18f, 1.10f, -0.42f), skin);
+	limb(out_, Material.wool, Vec3(-0.20f, 0.98f, -0.66f), Vec3(0.20f, 1.16f, -0.40f), wool);
+	foreach (x; cast(float[2]) [-0.14f, 0.07f]) limb(out_, Material.plain, Vec3(x, 0.94f, -0.725f), Vec3(x + 0.07f, 1.00f, -0.72f), black);
+}
+
+private void pig(ref VertexBuilder out_, float phase, float swing) {
+	enum float[3] pink = [0.93f, 0.60f, 0.58f], dark = [0.75f, 0.40f, 0.42f], black = [0.08f, 0.04f, 0.04f];
+	legs(out_, Material.skin, dark, 0.27f, -0.27f, 0.28f, 0.17f, 0.32f, phase, swing);
+	limb(out_, Material.skin, Vec3(-0.31f, 0.28f, -0.42f), Vec3(0.31f, 0.80f, 0.46f), pink);
+	limb(out_, Material.skin, Vec3(-0.25f, 0.42f, -0.76f), Vec3(0.25f, 0.92f, -0.42f), pink);
+	limb(out_, Material.skin, Vec3(-0.13f, 0.50f, -0.83f), Vec3(0.13f, 0.66f, -0.76f), dark);
+	foreach (x; cast(float[2]) [-0.19f, 0.11f]) {
+		limb(out_, Material.plain, Vec3(x, 0.72f, -0.765f), Vec3(x + 0.08f, 0.79f, -0.76f), black);
+		limb(out_, Material.skin, Vec3(x - 0.02f, 0.92f, -0.60f), Vec3(x + 0.10f, 1.00f, -0.50f), dark);
+	}
+	limb(out_, Material.skin, Vec3(-0.04f, 0.62f, 0.46f), Vec3(0.04f, 0.70f, 0.56f), dark);
+}
+
+private void chicken(ref VertexBuilder out_, float phase, float swing) {
+	import core.stdc.math : sinf, fabsf;
+	enum float[3] white = [0.94f, 0.94f, 0.90f], yellow = [0.95f, 0.65f, 0.10f], red = [0.80f, 0.10f, 0.08f], black = [0.05f, 0.05f, 0.05f];
+	float a = sinf(phase * 2.2f) * 0.8f * swing;
+	foreach (side; 0 .. 2) {
+		float x = side == 0 ? -0.11f : 0.05f;
+		limb(out_, Material.plain, Vec3(x, 0.0f, -0.03f), Vec3(x + 0.06f, 0.27f, 0.03f), yellow, 0.27f, side == 0 ? a : -a);
+		float w = side == 0 ? -0.23f : 0.17f;
+		float flap = fabsf(sinf(phase * 3)) * 0.05f * swing;
+		limb(out_, Material.wool, Vec3(w - (side == 0 ? flap : 0), 0.33f + flap, -0.12f), Vec3(w + 0.06f + (side == 1 ? flap : 0), 0.52f + flap, 0.18f), white);
+	}
+	limb(out_, Material.wool, Vec3(-0.17f, 0.25f, -0.18f), Vec3(0.17f, 0.55f, 0.24f), white);
+	limb(out_, Material.wool, Vec3(-0.10f, 0.45f, -0.30f), Vec3(0.10f, 0.75f, -0.12f), white);
+	limb(out_, Material.plain, Vec3(-0.07f, 0.55f, -0.40f), Vec3(0.07f, 0.62f, -0.30f), yellow);
+	limb(out_, Material.plain, Vec3(-0.03f, 0.48f, -0.34f), Vec3(0.03f, 0.55f, -0.30f), red);
+	limb(out_, Material.plain, Vec3(-0.03f, 0.75f, -0.26f), Vec3(0.03f, 0.81f, -0.16f), red);
+	foreach (x; cast(float[2]) [-0.105f, 0.085f]) limb(out_, Material.plain, Vec3(x, 0.65f, -0.25f), Vec3(x + 0.02f, 0.69f, -0.21f), black);
+}
+
+// an open box on wheels
+private void minecart(ref VertexBuilder out_) {
+	enum float[3] light = [0.55f, 0.56f, 0.60f], dark = [0.28f, 0.28f, 0.31f], wheel = [0.16f, 0.16f, 0.18f];
+	enum float w = 0.42f, l = 0.55f, t = 0.06f;
+	limb(out_, Material.metal, Vec3(-w, 0.10f, -l), Vec3(w, 0.18f, l), dark);
+	limb(out_, Material.metal, Vec3(-w, 0.18f, -l), Vec3(-w + t, 0.62f, l), light);
+	limb(out_, Material.metal, Vec3(w - t, 0.18f, -l), Vec3(w, 0.62f, l), light);
+	limb(out_, Material.metal, Vec3(-w + t, 0.18f, -l), Vec3(w - t, 0.62f, -l + t), light);
+	limb(out_, Material.metal, Vec3(-w + t, 0.18f, l - t), Vec3(w - t, 0.62f, l), light);
+	// a rim around the top and bands at the corners
+	limb(out_, Material.metal, Vec3(-w - 0.02f, 0.62f, -l - 0.02f), Vec3(-w + t, 0.67f, l + 0.02f), dark);
+	limb(out_, Material.metal, Vec3(w - t, 0.62f, -l - 0.02f), Vec3(w + 0.02f, 0.67f, l + 0.02f), dark);
+	limb(out_, Material.metal, Vec3(-w + t, 0.62f, -l - 0.02f), Vec3(w - t, 0.67f, -l + t), dark);
+	limb(out_, Material.metal, Vec3(-w + t, 0.62f, l - t), Vec3(w - t, 0.67f, l + 0.02f), dark);
+	foreach (i; 0 .. 4) {
+		float x = (i & 1) ? w - 0.10f : -w + 0.02f, z = (i & 2) ? 0.34f : -0.34f;
+		limb(out_, Material.metal, Vec3(x, -0.02f, z - 0.09f), Vec3(x + 0.08f, 0.16f, z + 0.09f), wheel);
+	}
+}
+
+// a small copy of a block, or the picture of the item with some thickness
+private void droppedItem(ref VertexBuilder out_, ubyte item) {
+	if (isBlockItem(item)) {
+		enum float size = 0.25f;
+		out_.material = materialOf(item);
+		size_t start = out_.length;
+		if (hasModel(item)) {
+			ModelBox[maxModelBoxes] boxes;
+			int count = blockModel(item, item == Block.wireOff ? connectWest | connectEast | connectNorth | connectSouth : 0, boxes);
+			foreach (ref box; boxes[0 .. count]) {
+				float k = box.emissive ? -1.0f : 1.0f;
+				foreach (f; 0 .. 6) {
+					Vec3[4] p;
+					foreach (i; 0 .. 4) {
+						float[3] c = box.corner(boxFaces[f][i]);
+						p[i] = Vec3(c[0], c[1], c[2]);
+					}
+					pushQuad(out_, p[0], p[1], p[2], p[3], box.color[0] * k, box.color[1] * k, box.color[2] * k);
+				}
+			}
+		} else {
+			float k = blockEmissive[item] ? -1.0f : 1.0f;
+			pushBox(out_, Vec3(0, 0, 0), Vec3(1, 1, 1), blockColors[item][0] * k, blockColors[item][1] * k, blockColors[item][2] * k);
+		}
+		foreach (ref v; out_.data[start .. out_.length]) {
+			v.x = (v.x - 0.5f) * size;
+			v.y *= size;
+			v.z = (v.z - 0.5f) * size;
+		}
+		return;
+	}
+	enum float pixel = 0.4f / 16;
+	foreach (y; 0 .. 16) {
+		// neighbouring pixels of about the same color become one box
+		int start = 0;
+		uint current = itemPixel(item, 0, y);
+		foreach (x; 1 .. 17) {
+			uint c = x < 16 ? itemPixel(item, x, y) : 0;
+			if (x < 16 && ((c ^ current) & 0xffc0c0c0) == 0) continue;
+			if (current != 0) {
+				float[3] color;
+				foreach (i; 0 .. 3) {
+					float v = ((current >> (8 * i)) & 255) / 255.0f;
+					color[i] = v * v; // about linear
+				}
+				limb(out_, Material.plain, Vec3((start - 8) * pixel, (15 - y) * pixel, -pixel * 0.5f), Vec3((x - 8) * pixel, (16 - y) * pixel, pixel * 0.5f), color);
+			}
+			start = x;
+			current = c;
+		}
+	}
+}
+
+// the model of an entity, see entity.d. phase and swing animate the steps, pitch: nose up (minecarts), sky, glow:
+// light where it is (0..15), hurt: it was just hit and is drawn in red
+void meshEntity(ref VertexBuilder out_, ubyte kind, uint look, float x, float y, float z, float yaw, float pitch, float phase, float swing, int sky, int glow, bool hurt = false) {
+	import core.stdc.math : sinf, cosf;
 	size_t start = out_.length;
 	switch (kind) {
 		case EntityKind.human: human(out_, look, phase, swing); break;
+		case EntityKind.sheep: sheep(out_, look, phase, swing); break;
+		case EntityKind.pig: pig(out_, phase, swing); break;
+		case EntityKind.chicken: chicken(out_, phase, swing); break;
+		case EntityKind.zombie: human(out_, look, phase, swing, true); break;
+		case EntityKind.minecart: minecart(out_); break;
+		case EntityKind.item:
+			if (!isItem(cast(ubyte) look)) return;
+			droppedItem(out_, cast(ubyte) look);
+			break;
 		default: return;
+	}
+	if (pitch != 0) {
+		float s = sinf(pitch), c = cosf(pitch);
+		foreach (ref v; out_.data[start .. out_.length]) {
+			float vy = v.y, vz = v.z;
+			v.y = vy * c - vz * s;
+			v.z = vy * s + vz * c;
+		}
+	}
+	if (hurt) {
+		foreach (ref v; out_.data[start .. out_.length]) {
+			v.r = v.r * 0.4f + 0.6f;
+			v.g *= 0.35f;
+			v.b *= 0.35f;
+		}
 	}
 	place(out_, start, x, y, z, yaw, sky, glow);
 }
@@ -370,13 +578,15 @@ private void place(ref VertexBuilder out_, size_t start, float x, float y, float
 
 // a simple player model: legs, body, head
 // sky, glow: light where the player stands (0..15)
-void meshPlayer(ref VertexBuilder out_, float x, float y, float z, float yaw, uint id, int sky, int glow) {
+void meshPlayer(ref VertexBuilder out_, float x, float y, float z, float yaw, uint id, int sky, int glow, bool sitting = false) {
 	// build in local space (facing -z) and rotate around y
+	out_.material = Material.cloth;
 	float cr = 0.3f + 0.5f * ((id * 37) % 11) / 10.0f;
 	float cg = 0.3f + 0.5f * ((id * 53) % 7) / 6.0f;
 	float cb = 0.3f + 0.5f * ((id * 91) % 5) / 4.0f;
 	size_t start = out_.length;
-	pushBox(out_, Vec3(-0.25f, 0.0f, -0.15f), Vec3(0.25f, 0.75f, 0.15f), 0.2f, 0.25f, 0.6f); // legs
+	if (sitting) pushBox(out_, Vec3(-0.25f, 0.70f, -0.46f), Vec3(0.25f, 0.95f, 0.15f), 0.2f, 0.25f, 0.6f); // legs to the front
+	else pushBox(out_, Vec3(-0.25f, 0.0f, -0.15f), Vec3(0.25f, 0.75f, 0.15f), 0.2f, 0.25f, 0.6f); // legs
 	pushBox(out_, Vec3(-0.25f, 0.75f, -0.15f), Vec3(0.25f, 1.35f, 0.15f), cr, cg, cb); // body
 	pushBox(out_, Vec3(-0.25f, 1.35f, -0.25f), Vec3(0.25f, 1.85f, 0.25f), 0.85f, 0.7f, 0.55f); // head
 	pushBox(out_, Vec3(-0.12f, 1.55f, -0.30f), Vec3(0.12f, 1.65f, -0.25f), 0.1f, 0.1f, 0.1f); // face marker

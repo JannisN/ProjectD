@@ -8,6 +8,7 @@ module mc.redstone;
 //  - piston:    extends when powered (not through its front), retracts when not (sticky ones pull a block along)
 //  - door:      opens when power arrives and closes when it goes away, it can also be used by hand
 //  - tnt:       is lit by power
+//  - powered rail: accelerates minecarts when it is powered itself or connected to one that is, up to 8 rails away
 //  - inverter:  looks at the block below it. It is on (powers all sides except the block below) as long as
 //               that block is not powered. A wire ring around an inverter makes a clock.
 // A simulation step (10 per second) computes the strength of all wires from the current states and switches
@@ -17,6 +18,7 @@ module mc.redstone;
 import functions;
 import utils;
 import mc.world;
+import mc.rails : nextRail;
 
 struct Pos {
 	int x, y, z;
@@ -42,7 +44,7 @@ struct Action {
 
 // blocks that the simulation has to look at
 bool isRedstonePart(ubyte b) {
-	return (b >= Block.redstoneBlock && b <= Block.inverterOff) || isPiston(b) || isPistonOn(b) || isDoor(b) || isTnt(b);
+	return (b >= Block.redstoneBlock && b <= Block.inverterOff) || isPiston(b) || isPistonOn(b) || isDoor(b) || isTnt(b) || isPoweredRail(b);
 }
 bool isWire(ubyte b) {
 	return b == Block.wireOff || b == Block.wireOn;
@@ -192,6 +194,27 @@ struct Redstone {
 			return false;
 		}
 
+		// a powered rail passes the power on to up to 8 more in both directions
+		bool railPowered(int x, int y, int z) {
+			if (powered(x, y, z)) return true;
+			foreach (end; 0 .. 2) {
+				int px = x, py = y, pz = z, leave = end;
+				foreach (i; 0 .. 8) {
+					int nx, ny, nz;
+					if (!nextRail(world, px, py, pz, leave, nx, ny, nz) || !isPoweredRail(world.getBlock(nx, ny, nz))) break;
+					if (powered(nx, ny, nz)) return true;
+					// which end of the next one leads on: the one that does not lead back
+					int bx, by, bz;
+					bool back = nextRail(world, nx, ny, nz, 0, bx, by, bz) && bx == px && by == py && bz == pz;
+					leave = back ? 1 : 0;
+					px = nx;
+					py = ny;
+					pz = nz;
+				}
+			}
+			return false;
+		}
+
 		// new states, computed from the old ones
 		Vector!Change next;
 		foreach (p; parts) {
@@ -206,6 +229,10 @@ struct Redstone {
 				ubyte below = world.getBlock(p.x, p.y - 1, p.z);
 				bool input = isSourceFor(below, 0, 1, 0) || (isWire(below) && strength.get(p.x, p.y - 1, p.z) > 0);
 				want = input ? Block.inverterOff : Block.inverterOn;
+			}
+			if (isPoweredRail(b)) {
+				bool on = railPowered(p.x, p.y, p.z);
+				if (on != railIsOn(b)) want = cast(ubyte) (on ? b + 6 : b - 6);
 			}
 			void act(ActionKind kind, int y) {
 				actions.resize(actions.length + 1);

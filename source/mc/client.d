@@ -3,11 +3,12 @@ module mc.client;
 // Graphical client. Configure with environment variables:
 //   MC_HOST (default localhost), MC_PORT (default 25565), MC_NAME (default player),
 //   MC_RENDERER = raster | pathtrace (default raster), MC_NO_RT=1 (never use ray tracing), MC_VALIDATION=1,
-//   MC_DISTANCE (render distance in chunks, 2 to 16, default 6, /distance changes it while playing)
+//   MC_DISTANCE (render distance in chunks, 2 to 16, default 6, /distance changes it while playing),
+//   MC_TEXTURES = 8 | 16 | 128 (texels per block, default 16, /textures and T change it while playing)
 // Controls: WASD move, mouse look, space jump (fly up), shift fly down, F toggle flying, left click break,
 //   right click place (or use a lever or door, with shift place against it), middle click pick block,
 //   1-9 / mouse wheel select in the hotbar, E inventory, enter chat, / command, V toggle anti aliasing,
-//   G render scale, R switch rasterizer / path tracer, escape release mouse (twice: quit)
+//   T textures, Q drop (survival mode), shift get out of a minecart, G render scale, R switch rasterizer / path tracer, escape release mouse (twice: quit)
 //
 // Build (from source/, see mc/build.sh):
 //   ldc2 -defaultlib= -debuglib= -preview=in -J../views -Jmc/shaders -I. -i mc/client.d object.d ... (libs)
@@ -18,10 +19,13 @@ import functions;
 import utils;
 import mc.world;
 import mc.models : hasCollision;
+import mc.items;
+import mc.selection;
 import mc.protocol;
 import mc.net;
 import mc.client_net;
 import mc.entity;
+import mc.particles;
 import mc.mesh;
 import mc.vmath;
 import mc.renderer;
@@ -103,11 +107,20 @@ struct App {
 	float velocityY = 0;
 	float yaw = 0, pitch = 0;
 	bool onGround, flying, spawned;
-	ubyte[hotbarSlots] hotbar = [Block.grass, Block.stone, Block.planks, Block.lamp, Block.wireOff, Block.leverOff,
-		Block.pistonUp, Block.doorSouth, Block.tnt];
+	ubyte[hotbarSlots] hotbar = [ // of the creative mode, itemsBlock.grass, Block.stone, Block.planks, Block.torch, Block.wireOff, Block.leverOff,
+		Block.railNorthSouth, Block.poweredRailNorthSouth, Item.minecart];
 	int hotbarIndex = 2;
+	int sentSlot = -1; // what the server knows
+	int carried = -1; // slot of the inventory whose contents hang on the cursor
+	bool carryOne;
+	// survival mode: the block that is being broken
+	bool breaking;
+	int breakX, breakY, breakZ;
+	ubyte breakItem;
+	float breakProgress = 0;
+	Selection selection;
 	bool inventoryOpen;
-	bool mouseWasDown; // in the inventory, to react to clicks only once
+	bool mouseWasDown, rightWasDown; // in the inventory, to react to clicks only once
 	bool waitForRelease; // a click that closed a menu does not break or place
 	float cursorX = 0, cursorY = 0; // in framebuffer pixels
 	float knockX = 0, knockZ = 0; // speed from explosions
@@ -128,11 +141,30 @@ struct App {
 	VertexBuilder waterBuilder;
 	LightEngine lightEngine;
 	VertexBuilder playerBuilder;
+	Particles particles;
 	AsciiBitfont hudFont;
 	Hud hud;
 	ChatInput chatInput;
 
 	@disable this(ref return scope App rhs);
+
+	bool survival() const {
+		return net.mode == GameMode.survival;
+	}
+	bool dead() const {
+		return survival && net.health <= 0;
+	}
+
+	ubyte heldItem() const {
+		return survival ? net.inventory.slots[hotbarIndex].item : hotbar[hotbarIndex];
+	}
+
+	void setTextures(uint which) {
+		static immutable string[3] names = ["textures: 8 x 8", "textures: 16 x 16", "textures: 128 x 128"];
+		renderer.textures = which;
+		resetHistory = true;
+		note(names[which]);
+	}
 
 	bool pressed(int key) {
 		bool down = window.getKey(key);
@@ -146,6 +178,8 @@ struct App {
 		ushort port = cast(ushort) envInt("MC_PORT", defaultPort);
 		auto name = envString("MC_NAME", "player");
 		renderDistance = clampViewDistance(envInt("MC_DISTANCE", defaultViewDistance));
+		int texels = envInt("MC_TEXTURES", 16);
+		renderer.textures = texels <= 8 ? 0 : texels <= 16 ? 1 : 2;
 		writeln("connecting to ", host, ":", port, " as ", name);
 		if (!net.connect(host, port, name)) {
 			writeln("could not connect to the server");
@@ -206,9 +240,20 @@ struct App {
 			}
 			if (net.exploded) {
 				net.exploded = false;
+				particles.explosion(net.explosionX, net.explosionY, net.explosionZ);
 				knockBack(net.explosionX, net.explosionY, net.explosionZ);
 			}
 			net.animateEntities(dt);
+			foreach (ref b; net.breaks[0 .. net.breakCount]) particles.burst(b.x, b.y, b.z, b.block);
+			net.breakCount = 0;
+			foreach (ref d; net.deaths[0 .. net.deathCount]) particles.puff(d.x, d.y, d.z);
+			net.deathCount = 0;
+			knockX += net.knockX;
+			knockZ += net.knockZ;
+			if (net.knockY != 0 && !flying) velocityY = net.knockY;
+			net.knockX = net.knockY = net.knockZ = 0;
+			if (survival) flying = false;
+			particles.update(net.world, dt);
 			handleInput(dt);
 			if (spawned) {
 				updatePhysics(dt);
@@ -261,7 +306,18 @@ struct App {
 		if (line.length == 0) return;
 		if (line[0] == '/') {
 			Command cmd = parseCommand(line);
+			if (cmd.name == "textures") {
+				if (cmd.count == 1 && cmd.args[0] == "8") setTextures(0);
+				else if (cmd.count == 1 && cmd.args[0] == "16") setTextures(1);
+				else if (cmd.count == 1 && (cmd.args[0] == "128" || cmd.args[0] == "high")) setTextures(2);
+				else note("usage: /textures <8|16|128>, texels per block");
+				return;
+			}
 			if (cmd.name == "fly") {
+				if (survival) {
+					note("no flying in the survival mode");
+					return;
+				}
 				flying = !flying;
 				note(flying ? "flying on" : "flying off");
 				return;
@@ -308,7 +364,7 @@ struct App {
 				net.chat.clear();
 				return;
 			}
-			if (cmd.name == "help") note("/fly  /aa  /scale <25-100>  /distance <2-16>  /renderer raster|pathtrace  /clear");
+			if (cmd.name == "help") note("/fly  /aa  /scale <25-100>  /distance <2-16>  /textures <8|16|128>  /renderer raster|pathtrace  /clear");
 		}
 		net.sendChat(line);
 	}
@@ -340,7 +396,8 @@ struct App {
 			int w, h;
 			glfwGetWindowSize(window.window, &w, &h);
 			glfwSetCursorPos(window.window, w / 2, h / 2);
-			mouseWasDown = true;
+			mouseWasDown = rightWasDown = true;
+			carried = -1;
 		} else {
 			waitForRelease = true;
 		}
@@ -362,38 +419,76 @@ struct App {
 		if (ww <= 0 || wh <= 0 || fw <= 0 || fh <= 0) return;
 		cursorX = cast(float) (mx * fw / ww);
 		cursorY = cast(float) (my * fh / wh);
-		UiLayout ui = UiLayout(fw, fh);
+		UiLayout ui = UiLayout(fw, fh, survival);
+		if (survival) {
+			handleSurvivalInventory(ui);
+			return;
+		}
 		int item = ui.itemAt(cursorX, cursorY);
 		foreach (i; 0 .. hotbarSlots) {
 			if (!pressed(GLFW_KEY_1 + i)) continue;
 			hotbarIndex = i;
-			if (item >= 0) hotbar[i] = itemBlocks[item];
+			if (item >= 0) hotbar[i] = creativeItems[item];
 		}
 		bool down = glfwGetMouseButton(window.window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
 		if (down && !mouseWasDown) {
 			int slot = ui.hotbarSlotAt(cursorX, cursorY);
 			if (slot >= 0) hotbarIndex = slot;
-			if (item >= 0) hotbar[hotbarIndex] = itemBlocks[item];
+			if (item >= 0) hotbar[hotbarIndex] = creativeItems[item];
 		}
 		mouseWasDown = down;
 	}
 
+	// Left click takes a stack and puts it somewhere else, right click does the same with one piece. The server
+	// is told when it is put down
+	void handleSurvivalInventory(ref const UiLayout ui) {
+		int slot = ui.slotAt(cursorX, cursorY), recipe = ui.recipeAt(cursorX, cursorY);
+		if (carried >= 0 && net.inventory.slots[carried].item == 0) carried = -1;
+		foreach (i; 0 .. hotbarSlots) {
+			if (pressed(GLFW_KEY_1 + i) && slot >= 0 && carried < 0) net.sendMoveSlot(slot, i, false);
+		}
+		if (pressed(GLFW_KEY_Q) && slot >= 0) net.sendDropItem(slot, window.getKey(GLFW_KEY_LEFT_CONTROL));
+		bool left = glfwGetMouseButton(window.window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+		bool right = glfwGetMouseButton(window.window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+		bool leftClick = left && !mouseWasDown, rightClick = right && !rightWasDown;
+		mouseWasDown = left;
+		rightWasDown = right;
+		if (!leftClick && !rightClick) return;
+		if (carried >= 0) {
+			if (slot < 0) {
+				// outside: throw it away, unless it is a click onto a recipe
+				if (recipe < 0 && cursorY < ui.gridTop - ui.slot) net.sendDropItem(carried, !carryOne && leftClick);
+				carried = -1;
+				return;
+			}
+			if (slot != carried) net.sendMoveSlot(carried, slot, carryOne || rightClick);
+			// one by one with the right button, as long as there is something left
+			if (!rightClick || slot == carried || net.inventory.slots[carried].item == 0) carried = -1;
+		} else if (recipe >= 0) {
+			net.sendCraft(recipe);
+		} else if (slot >= 0 && net.inventory.slots[slot].item != 0) {
+			carried = slot;
+			carryOne = rightClick;
+		}
+	}
+
 	// takes the block that is looked at into the hand
 	void pickBlock(ubyte block) {
-		if (isPistonBlock(block)) block = isStickyPiston(block) ? Block.stickyPistonUp : Block.pistonUp;
-		else if (isDoor(block)) block = Block.doorSouth;
-		else if (isTnt(block)) block = Block.tnt;
-		else if (block == Block.leverOn) block = Block.leverOff;
-		else if (block == Block.wireOn) block = Block.wireOff;
-		else if (block == Block.redstoneLampOn) block = Block.redstoneLampOff;
-		else if (block == Block.inverterOn) block = Block.inverterOff;
+		if (survival) {
+			ubyte wanted = itemOfBlock(block);
+			foreach (i; 0 .. hotbarSlots) {
+				if (wanted != 0 && net.inventory.slots[i].item == wanted) hotbarIndex = i;
+			}
+			return;
+		}
+		if (block != Block.water) block = itemOfBlock(block);
 		foreach (i; 0 .. hotbarSlots) {
 			if (hotbar[i] == block) {
 				hotbarIndex = i;
 				return;
 			}
 		}
-		foreach (item; itemBlocks) {
+		foreach (item; creativeItems) {
 			if (item == block) hotbar[hotbarIndex] = block;
 		}
 	}
@@ -408,6 +503,7 @@ struct App {
 			else facing = look.x < 0 ? 5 : 4;
 			return pistonBlock(PistonPart.base, facing, block == Block.stickyPistonUp);
 		}
+		if (isRail(block)) return cast(ubyte) (block + (ax > az ? 1 : 0)); // straight, the server connects it to others
 		if (block == Block.doorSouth) {
 			int direction = az >= ax ? (look.z < 0 ? 0 : 2) : (look.x > 0 ? 1 : 3);
 			return makeDoor((direction + 2) & 3, false, false);
@@ -417,8 +513,9 @@ struct App {
 
 	void placeSelected(int x, int y, int z, Vec3 look) {
 		if (y < 0 || y >= chunkHeight || isSolid(net.world.getBlock(x, y, z))) return; // only into air or water
-		ubyte block = oriented(hotbar[hotbarIndex], look);
+		ubyte block = oriented(heldItem(), look);
 		if (hasCollision(block) && (blockIntersectsPlayer(x, y, z) || blockIntersectsEntity(x, y, z))) return;
+		if (needsGround(block) && !hasCollision(net.world.getBlock(x, y - 1, z))) return; // stands on something
 		if (isDoor(block)) {
 			// needs room for the upper half
 			if (y + 1 >= chunkHeight) return;
@@ -426,6 +523,7 @@ struct App {
 			if ((above != Block.air && above != Block.water) || blockIntersectsPlayer(x, y + 1, z)) return;
 		}
 		net.sendSetBlock(x, y, z, block);
+		if (survival) net.inventory.take(hotbarIndex, 1); // the server will say the same
 		actionCooldown = 0.2f;
 	}
 
@@ -467,7 +565,18 @@ struct App {
 		double wheel = scrollSteps;
 		scrollSteps = 0;
 		if (handleChat()) return;
-		if (inventoryOpen) {
+		if (dead) {
+			if (inventoryOpen) showInventory(false);
+			breakProgress = 0;
+			breaking = false;
+			bool click = glfwGetMouseButton(window.window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+			bool clicked = click && !mouseWasDown;
+			mouseWasDown = click;
+			if (pressed(GLFW_KEY_SPACE) || (clicked && mouseGrabbed && !waitForRelease)) {
+				net.sendRespawn();
+				waitForRelease = true;
+			}
+		} else if (inventoryOpen) {
 			handleInventory();
 			return;
 		}
@@ -497,7 +606,14 @@ struct App {
 		lastMouseY = my;
 		haveMouse = true;
 
-		if (pressed(GLFW_KEY_F)) flying = !flying;
+		if (dead) return;
+		if (pressed(GLFW_KEY_F)) {
+			if (survival) note("no flying in the survival mode");
+			else flying = !flying;
+		}
+		if (pressed(GLFW_KEY_T)) setTextures((renderer.textures + 1) % 3);
+		if (pressed(GLFW_KEY_Q) && survival) net.sendDropItem(hotbarIndex, window.getKey(GLFW_KEY_LEFT_CONTROL));
+		if (net.riding != 0 && pressed(GLFW_KEY_LEFT_SHIFT)) net.sendInteractEntity(0);
 		if (pressed(GLFW_KEY_R) && renderer.rtSupported) {
 			renderer.pathTracing = !renderer.pathTracing;
 			resetHistory = true;
@@ -508,6 +624,10 @@ struct App {
 		}
 		// wheel down selects the next slot to the right
 		if (wheel != 0) hotbarIndex = (hotbarIndex + (wheel > 0 ? hotbarSlots - 1 : 1)) % hotbarSlots;
+		if (hotbarIndex != sentSlot) {
+			sentSlot = hotbarIndex;
+			net.sendSelectSlot(hotbarIndex);
+		}
 		if (pressed(GLFW_KEY_E)) {
 			showInventory(true);
 			return;
@@ -534,28 +654,122 @@ struct App {
 			RayHit hit = raycast(net.world, pos.x, pos.y + playerEye, pos.z, look.x, look.y, look.z, reach);
 			if (hit.hit) pickBlock(net.world.getBlock(hit.x, hit.y, hit.z));
 		}
-		if (spawned && actionCooldown <= 0 && (left || right)) {
-			Vec3 eye = Vec3(pos.x, pos.y + playerEye, pos.z);
-			Vec3 dir = forwardVector(yaw, pitch);
-			RayHit hit = raycast(net.world, eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, reach);
-			if (hit.hit) {
-				if (left) {
-					if (hit.y > 0) net.sendSetBlock(hit.x, hit.y, hit.z, Block.air);
-					actionCooldown = 0.2f;
-				} else if ((isLever(net.world.getBlock(hit.x, hit.y, hit.z)) || isDoor(net.world.getBlock(hit.x, hit.y, hit.z)))
-						&& !window.getKey(GLFW_KEY_LEFT_SHIFT)) {
-					net.sendInteract(hit.x, hit.y, hit.z);
-					actionCooldown = 0.25f;
-				} else {
-					placeSelected(hit.px, hit.py, hit.pz, dir);
+		if (!left) breaking = false;
+		if (!breaking) breakProgress = 0;
+		if (!spawned || !(left || right)) return;
+		Vec3 eye = Vec3(pos.x, pos.y + playerEye, pos.z);
+		Vec3 dir = forwardVector(yaw, pitch);
+		RayHit hit = raycast(net.world, eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, reach);
+		// an entity in front of the block
+		uint id;
+		bool entity = entityHit(eye, dir, hit.hit ? hit.distance : reach, id);
+		if (left) {
+			if (entity) {
+				breaking = false;
+				if (actionCooldown <= 0) {
+					net.sendHitEntity(id);
+					actionCooldown = 0.35f;
 				}
+			} else if (!hit.hit) {
+				breaking = false;
+			} else if (survival) {
+				breakBlock(hit, dt);
+			} else if (actionCooldown <= 0) {
+				if (hit.y > 0) net.sendSetBlock(hit.x, hit.y, hit.z, Block.air);
+				actionCooldown = 0.2f;
+			}
+		} else if (actionCooldown <= 0) {
+			use(hit, entity, id, dir);
+		}
+	}
+
+	// survival mode: it takes some time, the server checks that
+	void breakBlock(ref const RayHit hit, float dt) {
+		if (actionCooldown > 0 || hit.y <= 0) return;
+		if (!breaking || hit.x != breakX || hit.y != breakY || hit.z != breakZ || heldItem() != breakItem) {
+			breaking = true;
+			breakX = hit.x;
+			breakY = hit.y;
+			breakZ = hit.z;
+			breakItem = heldItem();
+			breakProgress = 0;
+			net.sendStartBreak(hit.x, hit.y, hit.z);
+		}
+		float needed = breakTime(net.world.getBlock(hit.x, hit.y, hit.z), breakItem);
+		breakProgress += needed <= 0 ? 1 : dt / needed;
+		if (breakProgress < 1) return;
+		net.sendSetBlock(hit.x, hit.y, hit.z, Block.air);
+		breaking = false;
+		breakProgress = 0;
+		actionCooldown = needed <= 0 ? 0.2f : 0.1f;
+	}
+
+	// right click
+	void use(ref const RayHit hit, bool entity, uint id, Vec3 dir) {
+		ubyte held = heldItem();
+		if (entity && net.riding == 0) {
+			RemoteEntity* e = net.findEntity(id);
+			if (e !is null && e.kind == EntityKind.minecart) {
+				net.sendInteractEntity(id);
+				actionCooldown = 0.4f;
+				return;
 			}
 		}
+		if (survival && foodValue(held) > 0 && net.food < 20) {
+			net.sendUseItem(held, 0, 0, 0);
+			actionCooldown = 0.8f;
+			return;
+		}
+		if (!hit.hit) return;
+		ubyte block = net.world.getBlock(hit.x, hit.y, hit.z);
+		bool shift = window.getKey(GLFW_KEY_LEFT_SHIFT);
+		if ((isLever(block) || isDoor(block)) && !shift) {
+			net.sendInteract(hit.x, hit.y, hit.z);
+			actionCooldown = 0.25f;
+		} else if (survival && (block == Block.craftingTable || block == Block.furnace) && !shift) {
+			showInventory(true);
+		} else if (held == Item.minecart) {
+			if (isRail(block)) net.sendUseItem(held, hit.x, hit.y, hit.z);
+			actionCooldown = 0.4f;
+		} else if (isItem(held) && isBlockItem(held)) {
+			placeSelected(hit.px, hit.py, hit.pz, dir);
+		}
+	}
+
+	// the nearest entity that the ray meets before maxDistance
+	bool entityHit(Vec3 o, Vec3 d, float maxDistance, ref uint id) {
+		float best = maxDistance;
+		bool found;
+		foreach (i; 0 .. net.entityCount) {
+			RemoteEntity* e = &net.entities[i];
+			if (e.kind == EntityKind.item || e.id == net.riding) continue;
+			const EntityType* type = &entityTypes[e.kind];
+			float[3] origin = [o.x, o.y, o.z], direction = [d.x, d.y, d.z];
+			float[3] lo = [e.x - type.radius, e.y, e.z - type.radius], hi = [e.x + type.radius, e.y + type.height, e.z + type.radius];
+			float near = 0, far = best;
+			foreach (k; 0 .. 3) {
+				float inverse = 1 / (fabsf(direction[k]) < 1e-6f ? 1e-6f : direction[k]);
+				float a = (lo[k] - origin[k]) * inverse, b = (hi[k] - origin[k]) * inverse;
+				if (a > b) {
+					float swap = a;
+					a = b;
+					b = swap;
+				}
+				if (a > near) near = a;
+				if (b < far) far = b;
+			}
+			if (near > far) continue;
+			best = near;
+			id = e.id;
+			found = true;
+		}
+		return found;
 	}
 
 	bool blockIntersectsEntity(int bx, int by, int bz) {
 		foreach (i; 0 .. net.entityCount) {
 			RemoteEntity* e = &net.entities[i];
+			if (e.kind == EntityKind.item) continue;
 			const EntityType* type = &entityTypes[e.kind];
 			if (bx + 1 > e.x - type.radius && bx < e.x + type.radius && by + 1 > e.y && by < e.y + type.height
 					&& bz + 1 > e.z - type.radius && bz < e.z + type.radius) return true;
@@ -569,11 +783,32 @@ struct App {
 			&& bz + 1 > pos.z - playerRadius && bz < pos.z + playerRadius;
 	}
 
+	float sentSteer = 0;
+
+	// in a minecart: the server moves it, the camera follows
+	void ride(bool controls) {
+		float steer = 0;
+		if (controls && window.getKey(GLFW_KEY_W)) steer += 1;
+		if (controls && window.getKey(GLFW_KEY_S)) steer -= 1;
+		if (steer != sentSteer) net.sendSteer(steer);
+		sentSteer = steer;
+		RemoteEntity* cart = net.findEntity(net.riding);
+		if (cart !is null) pos = Vec3(cart.x, cart.y + riderOffset, cart.z);
+		velocityY = knockX = knockZ = 0;
+		flying = false;
+		onGround = true;
+	}
+
 	void updatePhysics(float dt) {
 		// wait until the ground below the player has arrived
 		if (net.world.find(floorDiv(cast(int) floorf(pos.x), chunkSize), floorDiv(cast(int) floorf(pos.z), chunkSize)) is null) return;
 		float forward = 0, side = 0;
-		bool controls = mouseGrabbed && !chatInput.open;
+		bool controls = mouseGrabbed && !chatInput.open && !dead;
+		if (net.riding != 0) {
+			ride(controls);
+			return;
+		}
+		sentSteer = 0;
 		if (controls) {
 			if (window.getKey(GLFW_KEY_W)) forward += 1;
 			if (window.getKey(GLFW_KEY_S)) forward -= 1;
@@ -581,7 +816,7 @@ struct App {
 			if (window.getKey(GLFW_KEY_A)) side -= 1;
 		}
 		float speed = flying ? flySpeed : walkSpeed;
-		if (controls && window.getKey(GLFW_KEY_LEFT_CONTROL)) speed *= 1.6f; // sprint
+		if (controls && window.getKey(GLFW_KEY_LEFT_CONTROL) && !(survival && net.food <= 6)) speed *= 1.6f; // sprint
 		bool swimming = !flying && isWater(pos.x, pos.y + 0.4f, pos.z);
 		if (swimming) speed *= 0.6f;
 		// movement on the ground plane
@@ -624,7 +859,7 @@ struct App {
 			onGround = ground;
 			if (ground || (dy > 0 && playerCollides(net.world, pos.x, pos.y + dy, pos.z))) velocityY = 0;
 		}
-		if (pos.y < -30) {
+		if (pos.y < -30 && !survival) { // (there it is deadly)
 			pos = Vec3(net.spawnX, net.spawnY, net.spawnZ);
 			velocityY = 0;
 		}
@@ -717,7 +952,7 @@ struct App {
 		foreach (ref p; net.players) {
 			int sky, glow;
 			lightAt(p.x, p.y + 1, p.z, sky, glow);
-			meshPlayer(playerBuilder, p.x, p.y, p.z, p.yaw, p.id, sky, glow);
+			meshPlayer(playerBuilder, p.x, p.y, p.z, p.yaw, p.id, sky, glow, sitsInCart(p));
 		}
 		// entities within the render distance
 		float range = renderDistance * chunkSize;
@@ -728,9 +963,17 @@ struct App {
 			if (ex * ex + ez * ez > range * range) continue;
 			int sky, glow;
 			lightAt(e.x, e.y + 1, e.z, sky, glow);
-			meshEntity(playerBuilder, e.kind, e.look, e.x, e.y, e.z, e.yaw, e.phase, e.swing, sky, glow);
+			if (e.kind == EntityKind.item) {
+				// floats and turns, only close by because of the many triangles
+				if (ex * ex + ez * ez > 32 * 32) continue;
+				meshEntity(playerBuilder, e.kind, e.look, e.x, e.y + 0.08f + 0.05f * sinf(e.age * 2.5f), e.z, e.age * 1.5f, 0, 0, 0, sky, glow);
+			} else {
+				meshEntity(playerBuilder, e.kind, e.look, e.x, e.y, e.z, e.yaw, e.pitch, e.phase, e.swing, sky, glow, e.hurt > 0);
+			}
 			moving = true;
 		}
+		particles.build(playerBuilder, (float x, float y, float z, ref int sky, ref int glow) => lightAt(x, y, z, sky, glow));
+		if (particles.count > 0) moving = true;
 		renderer.setPlayers(playerBuilder.slice());
 
 		Vec3 sun = sunDirection(net.time, dayLength);
@@ -746,6 +989,17 @@ struct App {
 		resetHistory = false;
 		updateHud(w, h, camera);
 		renderer.render(camera, sun, reset, maxHistory, net.time);
+	}
+
+	// other players are only known by their position
+	bool sitsInCart(ref const RemotePlayer p) {
+		foreach (i; 0 .. net.entityCount) {
+			RemoteEntity* e = &net.entities[i];
+			if (e.kind != EntityKind.minecart) continue;
+			float dx = p.x - e.targetX, dy = p.y - riderOffset - e.targetY, dz = p.z - e.targetZ;
+			if (dx * dx + dz * dz < 0.4f && fabsf(dy) < 0.15f) return true;
+		}
+		return false;
 	}
 
 	// the light of the voxel at a position (0..15)
@@ -765,9 +1019,25 @@ struct App {
 		HudState state;
 		state.width = width;
 		state.height = height;
-		state.hotbar = hotbar[];
+		Stack[hotbarSlots] items;
+		foreach (i; 0 .. hotbarSlots) items[i] = survival ? net.inventory.slots[i] : Stack(hotbar[i], 1);
+		state.hotbar = items[];
+		state.survival = survival;
+		state.inventory = &net.inventory;
+		state.carried = inventoryOpen && survival ? carried : -1;
+		state.carryOne = carryOne;
+		state.health = net.health;
+		state.food = net.food;
+		state.air = net.air;
+		float sinceHurt = cast(float) (net.uptime - net.hurtTime);
+		state.hurt = sinceHurt < 0.4f ? 1 - sinceHurt / 0.4f : 0;
+		if (inventoryOpen && survival) {
+			bool[Station.max + 1] near;
+			foreach (i; 0 .. near.length) near[i] = stationNear(net.world, cast(Station) i, pos.x, pos.y, pos.z);
+			foreach (i, ref r; recipes) state.recipeState[i] = !net.inventory.canCraft(r) ? 0 : near[r.station] ? 2 : 1;
+		}
 		state.hotbarIndex = hotbarIndex;
-		state.inventory = inventoryOpen;
+		state.inventoryOpen = inventoryOpen;
 		state.mouseX = cursorX;
 		state.mouseY = cursorY;
 		state.flying = flying;
@@ -785,6 +1055,8 @@ struct App {
 				state.targetX = hit.x;
 				state.targetY = hit.y;
 				state.targetZ = hit.z;
+				selection.build(net.world, camera, width, height, hit, breakProgress, cast(float) (net.uptime % 1000));
+				state.marker = selection.slice();
 			}
 		}
 		hud.build(hudFont, state);
@@ -800,7 +1072,7 @@ struct App {
 		char[256] title;
 		snprintf(title.ptr, title.length, "minecraft | %s | %.0f fps | %d players | pos %.1f %.1f %.1f | block: %s%s",
 			renderer.pathTracing ? "path tracing".ptr : "rasterizer".ptr, fps, cast(int) net.players.length + 1, pos.x, pos.y, pos.z,
-			blockNames[hotbar[hotbarIndex]].ptr, flying ? " | flying".ptr : "".ptr);
+			itemName(heldItem()).ptr, flying ? " | flying".ptr : "".ptr);
 		glfwSetWindowTitle(window.window, title.ptr);
 	}
 }

@@ -11,7 +11,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform accelerationStructureEXT tlas;
 
-// vertex layout: 6 floats (position, albedo)
+// vertex layout: 12 floats, see Vertex in mc/mesh.d
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Vertices {
 	float v[];
 };
@@ -39,13 +39,15 @@ struct Hit {
 	vec3 albedo;
 	bool emissive;
 	bool water;
+	vec3 bumped; // the normal bent by the normal map
 };
 
 // instance masks: water is only seen by the camera ray, light passes through it
 const uint solidMask = 1u;
 const uint allMask = 3u;
 
-Hit trace(vec3 origin, vec3 dir, float tmax, uint mask) {
+// textures: the set of detail.glsl. The finest one is only worth it where the camera sees it directly
+Hit trace(vec3 origin, vec3 dir, float tmax, uint mask, uint textures) {
 	Hit h;
 	h.hit = false;
 	h.emissive = false;
@@ -59,10 +61,10 @@ Hit trace(vec3 origin, vec3 dir, float tmax, uint mask) {
 	int mesh = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
 	int prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
 	Vertices vb = meshes[mesh];
-	int base = prim * 24; // 8 floats per vertex
+	int base = prim * 36; // 12 floats per vertex
 	vec3 p0 = vec3(vb.v[base], vb.v[base + 1], vb.v[base + 2]);
-	vec3 p1 = vec3(vb.v[base + 8], vb.v[base + 9], vb.v[base + 10]);
-	vec3 p2 = vec3(vb.v[base + 16], vb.v[base + 17], vb.v[base + 18]);
+	vec3 p1 = vec3(vb.v[base + 12], vb.v[base + 13], vb.v[base + 14]);
+	vec3 p2 = vec3(vb.v[base + 24], vb.v[base + 25], vb.v[base + 26]);
 	h.albedo = vec3(vb.v[base + 3], vb.v[base + 4], vb.v[base + 5]);
 	h.water = vb.v[base + 6] < 0.0; // the ambient occlusion value marks water
 	// emissive blocks have negative colors
@@ -71,7 +73,19 @@ Hit trace(vec3 origin, vec3 dir, float tmax, uint mask) {
 	h.normal = normalize(cross(p1 - p0, p2 - p0));
 	if (dot(h.normal, dir) > 0.0) h.normal = -h.normal;
 	h.t = rayQueryGetIntersectionTEXT(rq, true);
-	if (!h.emissive) h.albedo *= blockDetail(origin + dir * h.t, h.normal);
+	h.bumped = h.normal;
+	if (!h.emissive && !h.water) {
+		vec3 t0 = vec3(vb.v[base + 8], vb.v[base + 9], vb.v[base + 10]);
+		vec3 dT1 = vec3(vb.v[base + 20], vb.v[base + 21], vb.v[base + 22]) - t0;
+		vec3 dT2 = vec3(vb.v[base + 32], vb.v[base + 33], vb.v[base + 34]) - t0;
+		uint material = floatBitsToUint(vb.v[base + 11]);
+		vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, true);
+		vec3 tex = t0 + dT1 * bary.x + dT2 * bary.y;
+		vec3 slope;
+		float pixel = h.t * 2.0 * frame.forward.w / float(frameSize().y);
+		h.albedo = surfaceDetail(textures, material, h.albedo, tex, textureNormal(h.normal, p1 - p0, p2 - p0, dT1, dT2), pixel, slope);
+		h.bumped = bumpNormal(h.normal, slope, p1 - p0, p2 - p0, dT1, dT2);
+	}
 	h.hit = true;
 	return h;
 }
@@ -107,6 +121,7 @@ void main() {
 	vec3 sunDir = normalize(frame.sun.xyz);
 	vec3 lightDir = mainLightDirection(sunDir);
 	vec3 lightColor = mainLightColor(sunDir);
+	uint textures = frame.settings.z, simple = min(textures, texturesPixel);
 
 	vec3 light = vec3(0.0); // lighting that arrives at the first hit (without its albedo)
 	vec3 throughput = vec3(1.0);
@@ -118,14 +133,14 @@ void main() {
 	vec3 tint = vec3(1.0);
 	float waterDistance = 0.0;
 	for (uint bounce = 0; bounce <= frame.misc.y; bounce++) {
-		Hit h = trace(origin, dir, 1000.0, bounce == 0 ? allMask : solidMask);
+		Hit h = trace(origin, dir, 1000.0, bounce == 0 ? allMask : solidMask, bounce == 0 ? textures : simple);
 		if (bounce == 0 && h.hit && h.water) {
 			waterDistance = h.t;
 			origin += dir * h.t;
 			vec3 n = h.normal;
 			reflectance = 0.02 + 0.98 * pow(1.0 - clamp(-dot(dir, n), 0.0, 1.0), 5.0);
 			vec3 mirrored = reflect(dir, n);
-			Hit r = trace(origin + n * 0.003, mirrored, 1000.0, solidMask);
+			Hit r = trace(origin + n * 0.003, mirrored, 1000.0, solidMask, simple);
 			if (!r.hit) {
 				reflected = skyView(mirrored, sunDir, frame.sun.w);
 			} else if (r.emissive) {
@@ -136,7 +151,7 @@ void main() {
 				if (nl > 0.0 && occluded(rp + r.normal * 0.003, lightDir)) nl = 0.0;
 				reflected = r.albedo * (nl * lightColor + 0.5 * skyColor(r.normal, sunDir));
 			}
-			h = trace(origin, dir, 1000.0, solidMask);
+			h = trace(origin, dir, 1000.0, solidMask, textures);
 			// the deeper the more of the red and green light is lost
 			tint = vec3(0.55, 0.75, 0.85) * exp(-(h.hit ? h.t : 40.0) * vec3(0.22, 0.09, 0.06));
 			h.albedo *= tint;
@@ -151,6 +166,16 @@ void main() {
 		if (bounce == 0) {
 			g = vec4(n, waterDistance + h.t);
 			firstAlbedo = h.emissive ? vec3(1.0) : h.albedo;
+			if (!h.emissive) {
+				// The normal map goes into the albedo, which the denoiser does not blur: how much more or
+				// less light the bent normal gets than the flat one
+				float sunlit = dot(n, lightDir) > 0.0 && !occluded(p + n * 0.003, lightDir) ? 1.0 : 0.0;
+				float flatLight = luminance(sunlit * max(dot(n, lightDir), 0.0) * lightColor + 0.5 * skyColor(n, sunDir));
+				vec3 b = h.bumped;
+				float bentLight = luminance(sunlit * max(dot(b, lightDir), 0.0) * lightColor + 0.5 * skyColor(b, sunDir));
+				bentLight *= 1.0 + 0.4 * dot(b - n, vec3(0.45, 0.7, 0.3));
+				firstAlbedo *= clamp((bentLight + 0.02) / (flatLight + 0.02), 0.55, 1.5);
+			}
 		}
 		if (h.emissive) {
 			light += throughput * h.albedo * 9.0;

@@ -14,6 +14,13 @@ struct ModelBox {
 	// rotation around the x axis through the point (y = pivot[0], z = pivot[1])
 	float tiltSin = 0, tiltCos = 1;
 	float[2] pivot = [0, 0];
+	// afterwards a rotation around the vertical axis through (x = turnPivot[0], z = turnPivot[1])
+	float turnSin = 0, turnCos = 1;
+	float[2] turnPivot = [8, 8];
+
+	bool rotated() const {
+		return tiltSin != 0 || turnSin != 0 || turnCos != 1;
+	}
 
 	// position of a corner inside of the block, bit 0/1/2 of the corner selects hi for x/y/z
 	float[3] corner(int i) const {
@@ -22,9 +29,11 @@ struct ModelBox {
 		float z = (i & 4) ? hi[2] : lo[2];
 		float dy = y - pivot[0], dz = z - pivot[1];
 		float[3] p;
-		p[0] = x / 16.0f;
-		p[1] = (pivot[0] + dy * tiltCos - dz * tiltSin) / 16.0f;
-		p[2] = (pivot[1] + dy * tiltSin + dz * tiltCos) / 16.0f;
+		float dx = x - turnPivot[0];
+		dz = pivot[1] + dy * tiltSin + (z - pivot[1]) * tiltCos - turnPivot[1];
+		p[0] = (turnPivot[0] + dx * turnCos + dz * turnSin) / 16.0f;
+		p[1] = (pivot[0] + dy * tiltCos - (z - pivot[1]) * tiltSin) / 16.0f;
+		p[2] = (turnPivot[1] - dx * turnSin + dz * turnCos) / 16.0f;
 		return p;
 	}
 }
@@ -36,13 +45,15 @@ enum int maxModelBoxes = 20;
 enum uint connectWest = 1, connectEast = 2, connectNorth = 4, connectSouth = 8, connectUp = 16;
 
 bool hasModel(ubyte block) {
-	return (block >= Block.redstoneBlock && block <= Block.inverterOff) || (block >= Block.pistonDown && block <= Block.stickyPistonHeadEast);
+	return (block >= Block.redstoneBlock && block <= Block.inverterOff) || (block >= Block.pistonDown && block <= Block.stickyPistonHeadEast) || block == Block.torch
+		|| isRail(block) || block == Block.craftingTable || block == Block.furnace;
 }
 
 // can the player not walk through it
 bool hasCollision(ubyte block) {
+	if (isRail(block)) return false;
 	switch (block) {
-		case Block.air, Block.water, Block.leverOff, Block.leverOn, Block.wireOff, Block.wireOn, Block.inverterOn, Block.inverterOff:
+		case Block.air, Block.water, Block.torch, Block.leverOff, Block.leverOn, Block.wireOff, Block.wireOn, Block.inverterOn, Block.inverterOff:
 			return false;
 		default:
 			return true;
@@ -62,10 +73,19 @@ void selectionBounds(ubyte block, ref float[3] lo, ref float[3] hi) {
 		else hi[0] = 3 / 16.0f;
 		return;
 	}
+	if (isRail(block)) {
+		int shape = railShape(block);
+		hi[1] = shape >= 2 && shape <= 5 ? 9 / 16.0f : 2 / 16.0f;
+		return;
+	}
 	switch (block) {
 		case Block.leverOff, Block.leverOn:
 			lo = [4 / 16.0f, 0.0f, 1 / 16.0f];
 			hi = [12 / 16.0f, 12 / 16.0f, 15 / 16.0f];
+			break;
+		case Block.torch:
+			lo = [6 / 16.0f, 0.0f, 6 / 16.0f];
+			hi = [10 / 16.0f, 12 / 16.0f, 10 / 16.0f];
 			break;
 		case Block.wireOff, Block.wireOn:
 			hi[1] = 2 / 16.0f;
@@ -183,6 +203,120 @@ private void tntModel(ref Builder m, ubyte block) {
 	m.add(7, 16, 7, 9, 19, 9, black);
 }
 
+// the shape without the kind of rail: 0 north-south, 1 east-west, 2 .. 5 uphill to the east, west, north, south,
+// 6 .. 9 curves south-east, south-west, north-west, north-east
+int railShape(ubyte block) {
+	if (railIsOn(block)) return block - Block.poweredRailOnNorthSouth;
+	return block - (isPoweredRail(block) ? Block.poweredRailNorthSouth : Block.railNorthSouth);
+}
+
+private void railModel(ref Builder m, ubyte block) {
+	enum float[3] tie = [0.36f, 0.25f, 0.13f], iron = [0.62f, 0.60f, 0.58f], gold = [0.88f, 0.68f, 0.20f], dust = [0.32f, 0.05f, 0.05f], lit = [0.90f, 0.08f, 0.03f];
+	int shape = railShape(block);
+	if (shape >= 6) {
+		// a quarter circle around the corner of the block between the two directions: every piece is built
+		// north of that corner and turned around it
+		float cx = shape == 6 || shape == 9 ? 16 : 0, cz = shape <= 7 ? 16 : 0;
+		// angle at which the arc begins, clockwise from the north
+		static immutable float[4] first = [270, 0, 90, 180];
+		foreach (i; 0 .. 3) {
+			float angle = first[shape - 6] + 15 + 30 * i;
+			int from = m.count;
+			m.add(cx - 1.2f, 0, cz - 15, cx + 1.2f, 1, cz - 1, tie);
+			m.add(cx - 3.5f, 1, cz - 13.6f, cx + 3.5f, 2.2f, cz - 12.2f, iron);
+			m.add(cx - 1.0f, 1, cz - 3.8f, cx + 1.0f, 2.2f, cz - 2.4f, iron);
+			// sine and cosine of the multiples of 15 degrees that are needed
+			float s, c;
+			sineCosine(angle, s, c);
+			foreach (k; from .. m.count) {
+				(*m.boxes)[k].turnSin = -s;
+				(*m.boxes)[k].turnCos = c;
+				(*m.boxes)[k].turnPivot = [cx, cz];
+			}
+		}
+		return;
+	}
+	bool powered = isPoweredRail(block), uphill = shape >= 2;
+	// built along z, uphill towards the north
+	float half = uphill ? 11.4f : 8;
+	foreach (i; 0 .. 4) {
+		float z = 8 - half + half * (0.25f + 0.5f * i);
+		m.add(1, 0, z - 1.3f, 15, 1, z + 1.3f, tie);
+	}
+	float[3] metal = powered ? gold : iron;
+	m.add(2.4f, 1, 8 - half, 3.8f, 2.2f, 8 + half, metal);
+	m.add(12.2f, 1, 8 - half, 13.6f, 2.2f, 8 + half, metal);
+	if (powered) m.add(7, 0.9f, 8 - half, 9, 1.5f, 8 + half, railIsOn(block) ? lit : dust, railIsOn(block));
+	foreach (ref b; (*m.boxes)[0 .. m.count]) {
+		if (uphill) {
+			// 45 degrees, the middle is half a block above the ground
+			b.lo[1] += 8;
+			b.hi[1] += 8;
+			b.tiltSin = 0.70711f;
+			b.tiltCos = 0.70711f;
+			b.pivot = [8.0f, 8.0f];
+		}
+		// north, south: as it is or turned by 180 degrees. East, west: quarter turns
+		if (shape == 1 || shape == 2) {
+			b.turnSin = -1;
+			b.turnCos = 0;
+		} else if (shape == 3) {
+			b.turnSin = 1;
+			b.turnCos = 0;
+		} else if (shape == 5) {
+			b.turnCos = -1;
+		}
+	}
+}
+
+// for the angles 15, 45 and 75 degrees in all four quarters
+private void sineCosine(float degrees, ref float s, ref float c) {
+	static immutable float[2][3] table = [[0.25882f, 0.96593f], [0.70711f, 0.70711f], [0.96593f, 0.25882f]];
+	int whole = cast(int) degrees, quarter = whole / 90;
+	float a = table[(whole % 90 - 15) / 30][0], b = table[(whole % 90 - 15) / 30][1];
+	switch (quarter) {
+		case 0: s = a; c = b; break;
+		case 1: s = b; c = -a; break;
+		case 2: s = -a; c = -b; break;
+		default: s = -b; c = a; break;
+	}
+}
+
+private void craftingTableModel(ref Builder m) {
+	enum float[3] body_ = [0.55f, 0.38f, 0.20f], top = [0.72f, 0.53f, 0.30f], line = [0.32f, 0.20f, 0.10f], tool = [0.55f, 0.55f, 0.58f];
+	m.add(1, 0, 1, 15, 12, 15, body_);
+	m.add(0, 12, 0, 16, 15.6f, 16, top);
+	// the grid on top
+	foreach (i; 0 .. 4) {
+		float a = 2.5f + i * 3.5f;
+		m.add(a, 15.6f, 2.5f, a + 0.6f, 16, 13.6f, line);
+		m.add(2.5f, 15.6f, a, 13.6f, 16, a + 0.6f, line);
+	}
+	// legs, and a tool hanging on two sides
+	foreach (i; 0 .. 4) {
+		float x = (i & 1) ? 13 : 0, z = (i & 2) ? 13 : 0;
+		m.add(x, 0, z, x + 3, 12, z + 3, line);
+	}
+	m.add(5, 3, 15, 6.5f, 10, 15.6f, line);
+	m.add(4, 8, 15, 11, 10, 15.8f, tool);
+	m.add(15, 3, 6, 15.6f, 10, 7.5f, line);
+	m.add(15, 2, 5, 15.8f, 5, 10, tool);
+}
+
+private void furnaceModel(ref Builder m) {
+	enum float[3] stone = [0.40f, 0.40f, 0.41f], dark = [0.10f, 0.09f, 0.09f], edge = [0.28f, 0.28f, 0.29f], fire = [1.00f, 0.45f, 0.08f];
+	m.add(0.5f, 0, 0.5f, 15.5f, 15, 15.5f, stone);
+	m.add(0, 15, 0, 16, 16, 16, edge);
+	m.add(0, 0, 0, 16, 1, 16, edge);
+	// the same opening on all four sides, there is no front
+	m.add(3, 1, 0.2f, 13, 6, 15.8f, dark);
+	m.add(0.2f, 1, 3, 15.8f, 6, 13, dark);
+	m.add(4, 1, 0.1f, 12, 3, 15.9f, fire, true);
+	m.add(0.1f, 1, 4, 15.9f, 3, 12, fire, true);
+	m.add(3, 9, 0.2f, 13, 11, 15.8f, dark);
+	m.add(0.2f, 9, 3, 15.8f, 11, 13, dark);
+}
+
 // fills boxes and returns how many are used
 int blockModel(ubyte block, uint connections, ref ModelBox[maxModelBoxes] boxes) {
 	auto m = Builder(&boxes, 0);
@@ -191,7 +325,16 @@ int blockModel(ubyte block, uint connections, ref ModelBox[maxModelBoxes] boxes)
 	if (isPistonBlock(block)) pistonModel(m, block);
 	else if (isDoor(block)) doorModel(m, block);
 	else if (isTnt(block)) tntModel(m, block);
+	else if (isRail(block)) railModel(m, block);
+	else if (block == Block.craftingTable) craftingTableModel(m);
+	else if (block == Block.furnace) furnaceModel(m);
 	else switch (block) {
+		case Block.torch: {
+			m.add(7, 0, 7, 9, 9, 9, wood);
+			m.add(6.5f, 9, 6.5f, 9.5f, 11.5f, 9.5f, [1.00f, 0.55f, 0.10f], true);
+			m.add(7, 11.5f, 7, 9, 13, 9, [1.00f, 0.90f, 0.45f], true);
+			break;
+		}
 		case Block.redstoneBlock: {
 			// a dark core with reinforced corners and a bright stud on every side
 			m.add(1, 1, 1, 15, 15, 15, [0.45f, 0.03f, 0.03f]);

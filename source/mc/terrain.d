@@ -133,6 +133,41 @@ private bool isCave(int x, int y, int z, uint seed) {
 	return fabsf(b - 0.5f) <= 0.055f;
 }
 
+// Veins of ore in the stone. The world is divided into cubes of 8 blocks, every kind of ore can have one vein in
+// a cube, which does not leave it, so chunks do not depend on each other
+private void placeOres(ref Chunk chunk, uint seed) {
+	struct Ore {
+		ubyte block;
+		int top; // only below this height
+		uint chance; // of 100 cubes
+		int size;
+	}
+	static immutable Ore[3] ores = [Ore(Block.coalOre, 48, 55, 9), Ore(Block.ironOre, 36, 45, 6), Ore(Block.redstoneOre, 18, 45, 6)];
+	enum int cube = 8;
+	foreach (kind, ref ore; ores) {
+		foreach (cy; 0 .. chunkHeight / cube) {
+			if (cy * cube >= ore.top) break;
+			foreach (i; 0 .. 4) {
+				int x0 = (i & 1) * cube, z0 = (i >> 1) * cube;
+				uint h = hash2(chunk.cx * 2 + (i & 1), chunk.cz * 2 + (i >> 1), seed + 9000 + cast(uint) kind * 64 + cy);
+				if (h % 100 >= ore.chance) continue;
+				// a short random walk
+				h = h / 100 * 2654435761u + 12345;
+				int x = 1 + (h >> 8) % 6, y = 1 + (h >> 12) % 6, z = 1 + (h >> 16) % 6;
+				foreach (step; 0 .. ore.size * 2) {
+					int by = cy * cube + y;
+					if (by > 0 && by < ore.top && chunk.get(x0 + x, by, z0 + z) == Block.stone) chunk.set(x0 + x, by, z0 + z, ore.block);
+					h = h * 1664525u + 1013904223u;
+					int* axis = (h >> 24) % 3 == 0 ? &x : (h >> 24) % 3 == 1 ? &y : &z;
+					*axis += ((h >> 20) & 1) ? 1 : -1;
+					if (*axis < 0) *axis = 0;
+					if (*axis > cube - 1) *axis = cube - 1;
+				}
+			}
+		}
+	}
+}
+
 void generateChunk(ref Chunk chunk, uint seed) {
 	memset(chunk.blocks.ptr, 0, chunkVolume);
 	int ox = chunk.cx * chunkSize, oz = chunk.cz * chunkSize;
@@ -170,6 +205,7 @@ void generateChunk(ref Chunk chunk, uint seed) {
 			foreach (y; h + 1 .. seaLevel + 1) chunk.set(x, y, z, Block.water);
 		}
 	}
+	placeOres(chunk, seed);
 	// leaves reach two blocks far
 	foreach (z; -2 .. chunkSize + 2) {
 		foreach (x; -2 .. chunkSize + 2) {

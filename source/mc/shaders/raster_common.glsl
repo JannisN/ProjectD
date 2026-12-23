@@ -10,11 +10,14 @@ layout(location = 0) in vec3 vColor;
 layout(location = 1) in vec3 vWorld;
 layout(location = 2) in float vAo;
 layout(location = 3) in vec2 vLight; // sky, block: 1 = level 15
+layout(location = 4) in vec3 vTex; // texture coordinates, see detail.glsl
+layout(location = 5) flat in uint vMaterial;
 
 layout(push_constant) uniform PushConstants {
 	mat4 viewProj;
 	vec4 camPos; // w: time in seconds
 	vec4 sun; // w: distance at which the fog is complete
+	uvec4 settings; // x: set of textures, see detail.glsl
 } pc;
 
 layout(set = 0, binding = 0) uniform ShadowParams {
@@ -60,16 +63,20 @@ float sunVisibility(vec3 position, vec3 n) {
 	return mix(visible, 1.0, smoothstep(0.85, 1.0, max(edge.x, edge.y)));
 }
 
-// light that arrives at an opaque surface with normal n, in the same units as the path tracer
-vec3 surfaceLight(vec3 n, vec3 sunDir) {
+// light that arrives at an opaque surface, in the same units as the path tracer.
+// n: the normal bent by the normal map, face: the normal of the triangle
+vec3 surfaceLight(vec3 n, vec3 face, vec3 sunDir) {
 	float sky = lightCurve(vLight.x);
 	float diffuse = max(dot(n, mainLightDirection(sunDir)), 0.0);
 	// deep inside of caves there is no sun, even outside of the shadow map
 	diffuse *= smoothstep(0.0, 0.5, vLight.x);
-	if (diffuse > 0.0) diffuse *= sunVisibility(vWorld, n);
+	if (dot(face, mainLightDirection(sunDir)) <= 0.0) diffuse = 0.0;
+	if (diffuse > 0.0) diffuse *= sunVisibility(vWorld, face);
 	vec3 direct = mainLightColor(sunDir) * diffuse;
 	// what the path tracer collects from the sky and bouncing off the ground
-	vec3 fromSky = n.y > 0.5 ? vec3(0.40, 0.58, 0.88) : (n.y < -0.5 ? vec3(0.26, 0.27, 0.22) : vec3(0.48, 0.52, 0.58));
+	vec3 fromSky = mix(vec3(0.48, 0.52, 0.58), n.y > 0.0 ? vec3(0.40, 0.58, 0.88) : vec3(0.26, 0.27, 0.22), abs(n.y));
+	// the bumps stay visible in the shade: a little more light comes from one side of the sky
+	fromSky *= 1.0 + 0.4 * dot(n - face, vec3(0.45, 0.7, 0.3));
 	vec3 ambient = mix(vec3(0.015, 0.022, 0.045), fromSky, dayFactor(sunDir)) * sky + vec3(0.008);
 	vec3 glow = vec3(1.0, 0.72, 0.42) * lightCurve(vLight.y) * 2.2;
 	return direct * mix(0.75, 1.0, vAo) + (ambient + glow) * vAo;

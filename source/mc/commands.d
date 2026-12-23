@@ -4,6 +4,7 @@ module mc.commands;
 
 import functions;
 import mc.world;
+import mc.items : Item, isItem, itemOfBlock;
 import core.stdc.math : floorf;
 
 enum int maxArguments = 10;
@@ -84,18 +85,44 @@ bool parsePosition(ref const Command c, int first, float px, float py, float pz,
 	return true;
 }
 
+// without looking at the case
+private bool same(const(char)[] a, const(char)[] b) {
+	if (a.length != b.length) return false;
+	foreach (i; 0 .. a.length) {
+		char x = a[i], y = b[i];
+		if (x >= 'A' && x <= 'Z') x += 32;
+		if (y >= 'A' && y <= 'Z') y += 32;
+		if (x != y) return false;
+	}
+	return true;
+}
+
+// members of Item like "ironPickaxe", blocks like for blockByName, and some short names
+bool itemByName(const(char)[] name, ref ubyte item) {
+	static foreach (member; __traits(allMembers, Item)) {
+		static if (member != "end") {
+			if (same(name, member)) {
+				item = __traits(getMember, Item, member);
+				return true;
+			}
+		}
+	}
+	if (same(name, "rail")) item = Block.railNorthSouth;
+	else if (same(name, "poweredRail")) item = Block.poweredRailNorthSouth;
+	else if (same(name, "redstone")) item = Block.wireOff;
+	else if (same(name, "door")) item = Block.doorSouth;
+	else if (same(name, "piston")) item = Block.pistonUp;
+	else if (same(name, "stickyPiston")) item = Block.stickyPistonUp;
+	else {
+		ubyte block;
+		if (!blockByName(name, block)) return false;
+		item = itemOfBlock(block);
+	}
+	return isItem(item);
+}
+
 // the names of the members of Block, like "planks" or "redstoneLampOff" (case does not matter)
 bool blockByName(const(char)[] name, ref ubyte block) {
-	static bool same(const(char)[] a, const(char)[] b) {
-		if (a.length != b.length) return false;
-		foreach (i; 0 .. a.length) {
-			char x = a[i], y = b[i];
-			if (x >= 'A' && x <= 'Z') x += 32;
-			if (y >= 'A' && y <= 'Z') y += 32;
-			if (x != y) return false;
-		}
-		return true;
-	}
 	static foreach (member; __traits(allMembers, Block)) {
 		static if (member != "count") {
 			if (same(name, member)) {

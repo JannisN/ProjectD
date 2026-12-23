@@ -1,7 +1,8 @@
 module mc.server;
 
 // Dedicated server. Configure with MC_PORT (default 25565), MC_SEED (default 1337) and MC_WORLD
-// (save file, default world.mcw, "none" disables saving).
+// (save file, default world.mcw, "none" disables saving),
+// MC_GAMEMODE = creative | survival (of new players), MC_ENTITIES (how many creatures), MC_COMMANDS=0.
 // Build (from source/): ldc2 -defaultlib= -debuglib= -preview=in -I. -Jmc/structures -i mc/server.d object.d -of=mcserver
 
 import functions;
@@ -12,12 +13,18 @@ import mc.protocol;
 import mc.net;
 import mc.redstone;
 import mc.mechanics;
+import mc.models : hasCollision;
 import mc.entity;
 import mc.entities;
 import mc.server_commands : runCommand;
+import mc.survival;
+import mc.server_survival;
+import mc.server_state;
+import mc.vmath : sunDirection;
 import core.stdc.string : memset;
 import core.stdc.stdio : fflush, FILE, fopen, fclose, fread, fwrite;
 import mc.config;
+import core.stdc.math : sqrtf, floorf;
 
 enum int maxClients = 16;
 enum int chunksPerTick = 4;
@@ -35,6 +42,12 @@ struct ServerClient {
 	// everything around this chunk has been sent
 	bool streamed;
 	int streamedX, streamedZ;
+	Survivor survivor; // also has the game mode
+	uint riding; // id of the minecart, 0: none
+}
+
+struct Spot {
+	int x, y, z;
 }
 
 struct Fuse {
@@ -54,12 +67,27 @@ struct Server {
 	size_t fuseCount;
 	float simTimer = 0;
 	Entities entities;
+	Vector!Spot unsettled; // places where something may fall or lose its support
+	size_t unsettledCount;
 	float entityTimer = 0;
+	uint announced = 1; // the clients know the entities with a lower id
 	FILE* saveFile; // log of all block edits
 	ServerClient*[maxClients] clients;
+	double uptime = 0; // seconds
+	GameMode defaultMode; // of new players
+	ServerState state;
+	float saveTimer = 0;
+	uint randomState = 0x6b8b4567;
 	bool commandsAllowed = true; // commands that change the world, MC_COMMANDS=0 turns them off
 
 	@disable this(ref return scope Server rhs);
+
+	uint random() {
+		randomState ^= randomState << 13;
+		randomState ^= randomState >> 17;
+		randomState ^= randomState << 5;
+		return randomState >> 4;
+	}
 
 	Chunk* chunkAt(int cx, int cz) {
 		Chunk* c = world.find(cx, cz);
@@ -116,7 +144,36 @@ struct Server {
 	bool placeBlock(int x, int y, int z, ubyte b) {
 		if (!world.setBlock(x, y, z, b)) return false;
 		redstone.blockChanged(x, y, z, b);
+		// this block and the one on top of it have to be checked
+		foreach (dy; 0 .. 2) {
+			if (unsettledCount >= unsettled.length) unsettled.resize(unsettledCount * 2 + 64);
+			unsettled[unsettledCount++] = Spot(x, y + dy, z);
+		}
 		return true;
+	}
+
+	// sand falls by one block per step, torches and rails without ground under them break
+	void settle() {
+		size_t n = unsettledCount;
+		foreach (i; 0 .. n) {
+			Spot s = unsettled[i];
+			if (s.y <= 0 || s.y >= chunkHeight) continue;
+			ubyte b = world.getBlock(s.x, s.y, s.z);
+			if (isFalling(b)) {
+				ubyte under = world.getBlock(s.x, s.y - 1, s.z);
+				if (!givesWay(under)) continue;
+				// water closes the gap again
+				ubyte left = under == Block.water ? Block.water : Block.air;
+				editBlock(s.x, s.y - 1, s.z, b);
+				changeBlock(s.x, s.y, s.z, left);
+			} else if (needsGround(b) && !hasCollision(world.getBlock(s.x, s.y - 1, s.z))) {
+				changeBlock(s.x, s.y, s.z, Block.air);
+				dropBlock(this, b, s.x, s.y, s.z);
+			}
+		}
+		// keep what was added in the meantime
+		foreach (i; n .. unsettledCount) unsettled[i - n] = unsettled[i];
+		unsettledCount -= n;
 	}
 
 	// a change that did not come from the client's own prediction: apply, save and tell everybody
@@ -213,11 +270,20 @@ struct Server {
 		explode(world, x, y, z, destroyed, chain);
 		foreach (ch; destroyed) {
 			// (it may be gone already as the other half of something)
-			if (world.getBlock(ch.x, ch.y, ch.z) != Block.air) editBlock(ch.x, ch.y, ch.z, Block.air);
+			ubyte old = world.getBlock(ch.x, ch.y, ch.z);
+			if (old == Block.air) continue;
+			editBlock(ch.x, ch.y, ch.z, Block.air);
+			if (random() % 4 == 0) dropBlock(this, old, ch.x, ch.y, ch.z);
 		}
 		foreach (ch; chain) light(ch.x, ch.y, ch.z, 0.4f + (hash2(ch.x, ch.z, ch.y) % 100) / 150.0f);
 		float fx = x + 0.5f, fy = y + 0.5f, fz = z + 0.5f;
 		entities.knock(fx, fy, fz);
+		foreach (c; clients) {
+			if (c is null || !c.joined) continue;
+			float dx = c.x - fx, dy = c.y + 0.9f - fy, dz = c.z - fz;
+			float distance = sqrtf(dx * dx + dy * dy + dz * dz);
+			if (distance < 7) hurt(this, c, (1 - distance / 7) * 26, Cause.explosion);
+		}
 		broadcast(MsgType.explosion, (ref Writer w) { w.f32(fx); w.f32(fy); w.f32(fz); });
 	}
 
@@ -329,9 +395,11 @@ struct Server {
 		ServerClient* c = clients[slot];
 		clients[slot] = null;
 		if (c.joined) {
+			state.remember(this, c);
+			leaveCart(this, c, false);
 			c.joined = false; // no messages to the connection that is closing
 			writeln("player ", c.id, " left");
-		announce(c.name[], " left the game");
+			announce(c.name[], " left the game");
 			uint id = c.id;
 			foreach (o; clients) {
 				if (o !is null && o.joined) {
@@ -348,6 +416,22 @@ struct Server {
 			if (o !is null && o.joined && o !is except) {
 				o.connection.send(type, fill);
 			}
+		}
+	}
+
+	void teleport(ServerClient* c, float x, float y, float z) {
+		leaveCart(this, c, false);
+		c.x = x;
+		c.y = y;
+		c.z = z;
+		c.survivor.moved();
+		c.connection.send(MsgType.teleport, (ref Writer w) { w.f32(x); w.f32(y); w.f32(z); });
+	}
+
+	void tellRemoved(ref Vector!Removed removed) {
+		foreach (gone; removed) {
+			Removed r = gone;
+			broadcast(MsgType.entityRemove, (ref Writer w) { w.u32(r.id); w.u8(r.reason); });
 		}
 	}
 
@@ -369,6 +453,7 @@ struct Server {
 			c.name = String(cast(char[]) name);
 			spawnPoint(c.x, c.y, c.z);
 			c.joined = true;
+			c.survivor.mode = defaultMode;
 			writeln("player ", c.id, " joined: ", name);
 			uint id = c.id;
 			float sx = c.x, sy = c.y, sz = c.z;
@@ -382,6 +467,9 @@ struct Server {
 				w.f32(sz);
 				w.f32(tm);
 			});
+			if (state.restore(this, c)) teleport(c, c.x, c.y, c.z);
+			sendMode(c);
+			c.survivor.statsChanged = c.survivor.inventoryChanged = true;
 			foreach (ref m; entities.mobs[0 .. entities.count]) sendSpawn(c, m);
 			// introduce everybody to everybody
 			foreach (o; clients) {
@@ -409,11 +497,16 @@ struct Server {
 			if (!r.ok) return;
 			// reject garbage
 			if (!(x > -1e6f && x < 1e6f && y > -1e3f && y < 1e3f && z > -1e6f && z < 1e6f)) return;
+			c.yaw = yaw;
+			c.pitch = pitch;
+			// riders are moved by their cart, the dead not at all
+			if (c.riding != 0 || c.survivor.dead) return;
 			c.x = x;
 			c.y = y;
 			c.z = z;
-			c.yaw = yaw;
-			c.pitch = pitch;
+			if (c.survivor.plays() && world.find(floorDiv(cast(int) floorf(x), chunkSize), floorDiv(cast(int) floorf(z), chunkSize)) !is null) {
+				hurt(this, c, c.survivor.move(world, x, y, z), Cause.fall);
+			}
 		} else if (type == MsgType.chat) {
 			auto text = r.str();
 			if (!r.ok || text.length == 0) return;
@@ -442,6 +535,8 @@ struct Server {
 			if (!r.ok) return;
 			c.viewDistance = clampViewDistance(d);
 			c.streamed = false;
+		} else if (handleSurvival(this, c, type, r)) {
+			return;
 		} else if (type == MsgType.setBlock) {
 			int x = r.i32(), y = r.i32(), z = r.i32();
 			ubyte b = r.u8();
@@ -455,10 +550,12 @@ struct Server {
 				return;
 			}
 			chunkAt(floorDiv(x, chunkSize), floorDiv(z, chunkSize));
+			ubyte before = world.getBlock(x, y, z), wanted = b;
 			// water does not flow, but it fills holes that are dug next to it
 			if (b == Block.air && y <= seaLevel && touchesWater(x, y, z)) b = Block.water;
 			// parts that only the server creates
-			bool allowed = !(isPistonOn(b) || isPistonHead(b) || (isDoor(b) && doorUpper(b)) || b == Block.tntPrimed || b == Block.tntFlash);
+			bool allowed = !(isPistonOn(b) || isPistonHead(b) || (isDoor(b) && doorUpper(b)) || b == Block.tntPrimed || b == Block.tntFlash || railIsOn(b))
+				&& !(needsGround(b) && !hasCollision(world.getBlock(x, y - 1, z))) && mayEdit(this, c, x, y, z, wanted);
 			Vector!Change changes;
 			if (allowed && mc.mechanics.edit(world, x, y, z, b, changes)) {
 				foreach (i; 0 .. changes.length) {
@@ -468,9 +565,11 @@ struct Server {
 					saveEdit(ch.x, ch.y, ch.z, ch.block);
 					broadcast(MsgType.blockUpdate, (ref Writer w) { w.i32(ch.x); w.i32(ch.y); w.i32(ch.z); w.u8(ch.block); });
 				}
+				edited(this, c, x, y, z, before, wanted);
 			} else {
 				ubyte actual = world.getBlock(x, y, z);
 				c.connection.send(MsgType.blockUpdate, (ref Writer w) { w.i32(x); w.i32(y); w.i32(z); w.u8(actual); });
+				c.survivor.inventoryChanged = true; // the client may have counted it already
 			}
 		}
 	}
@@ -526,6 +625,7 @@ struct Server {
 		}
 		foreach (a; actions) perform(a);
 		burnFuses(0.1f);
+		settle();
 	}
 
 	void sendSpawn(ServerClient* c, ref const Mob m) {
@@ -542,29 +642,29 @@ struct Server {
 
 	// used by /summon, false if there are too many
 	bool summon(ubyte kind, float x, float y, float z) {
-		Mob* m = entities.spawn(kind, x, y, z);
-		if (m is null) return false;
-		foreach (o; clients) {
-			if (o !is null && o.joined) sendSpawn(o, *m);
-		}
-		return true;
+		return entities.spawn(kind, x, y, z) !is null; // the clients hear of it with the next step
 	}
 
 	void simulateEntities(float dt) {
 		Position[maxClients] players = void;
 		size_t n = 0;
 		foreach (c; clients) {
-			if (c !is null && c.joined) players[n++] = Position(c.x, c.y, c.z);
+			if (c !is null && c.joined) players[n++] = Position(c.x, c.y, c.z, c.id, c.survivor.plays(), c.riding != 0);
 		}
-		Vector!uint removed;
-		uint firstNew = entities.nextId;
-		entities.update(world, players[0 .. n], dt, removed);
-		foreach (id; removed) {
-			uint gone = id;
-			broadcast(MsgType.entityRemove, (ref Writer w) { w.u32(gone); });
+		EntityEvents events;
+		entities.update(world, players[0 .. n], sunDirection(time, dayLength).y < -0.05f, dt, events);
+		tellRemoved(events.removed);
+		foreach (attack; events.attacks) {
+			foreach (c; clients) {
+				if (c is null || !c.joined || c.id != attack.player) continue;
+				hurt(this, c, attack.damage, Cause.zombie);
+				float dx = attack.dx * 6, dz = attack.dz * 6;
+				if (c.riding == 0) c.connection.send(MsgType.knock, (ref Writer w) { w.f32(dx); w.f32(3); w.f32(dz); });
+			}
 		}
+		carryRiders(this);
 		foreach (ref m; entities.mobs[0 .. entities.count]) {
-			if (m.id >= firstNew) {
+			if (m.id >= announced) {
 				foreach (o; clients) {
 					if (o !is null && o.joined) sendSpawn(o, m);
 				}
@@ -579,10 +679,17 @@ struct Server {
 			}
 			m.changed = false;
 		}
+		announced = entities.nextId;
 	}
 
 	void tick() {
 		time += 1.0f / cast(float) tickRate;
+		uptime += 1.0 / tickRate;
+		saveTimer += 1.0f / cast(float) tickRate;
+		if (saveTimer >= 15) {
+			saveTimer = 0;
+			state.save(this);
+		}
 		timeBroadcast += 1.0f / cast(float) tickRate;
 		if (timeBroadcast >= 2.0f) {
 			timeBroadcast = 0;
@@ -597,6 +704,7 @@ struct Server {
 		entityTimer += 1.0f / cast(float) tickRate;
 		if (entityTimer >= 0.05f) {
 			simulateEntities(entityTimer);
+			updateSurvival(this, entityTimer);
 			entityTimer = 0;
 		}
 		acceptClients();
@@ -636,6 +744,14 @@ struct Server {
 	}
 }
 
+import core.stdc.signal : signal, SIGINT, SIGTERM;
+
+private __gshared bool stopped;
+
+extern (C) private void onStop(int) nothrow @nogc @system {
+	stopped = true;
+}
+
 int main() {
 	ushort port = cast(ushort) envInt("MC_PORT", defaultPort);
 	uint seed = cast(uint) envInt("MC_SEED", 1337);
@@ -644,20 +760,24 @@ int main() {
 	server.commandsAllowed = envString("MC_COMMANDS", "1") != "0";
 	server.entities.capacity = envInt("MC_ENTITIES", 48);
 	server.time = 0;
+	if (envString("MC_GAMEMODE", "creative") == "survival") server.defaultMode = GameMode.survival;
 	auto worldPath = envString("MC_WORLD", "world.mcw");
 	if (worldPath != "none" && !server.openWorld(worldPath)) {
 		writeln(worldPath, " is not a world file");
 		return 1;
 	}
+	if (worldPath != "none" && !server.state.load(server, worldPath)) return 1;
 	if (!server.start(port)) {
 		writeln("could not listen on port ", port);
 		return 1;
 	}
 	writeln("server listening on port ", port, ", seed ", server.seed);
+	signal(SIGINT, &onStop);
+	signal(SIGTERM, &onStop);
 	Timer timer;
 	timer.update();
 	double acc = 0;
-	while (true) {
+	while (!stopped) {
 		acc += timer.update();
 		if (acc < 1.0 / tickRate) {
 			sleepMs(2);
@@ -667,4 +787,7 @@ int main() {
 		server.tick();
 		fflush(null);
 	}
+	server.state.save(server);
+	writeln("server stopped");
+	return 0;
 }

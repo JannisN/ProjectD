@@ -4,6 +4,8 @@ layout(location = 0) in vec3 inPos;
 layout(location = 1) in vec3 inColor;
 layout(location = 2) in float inAo;
 layout(location = 3) in vec2 inLight;
+layout(location = 4) in vec3 inTex;
+layout(location = 5) in uint inMaterial;
 
 layout(push_constant) uniform PushConstants {
 	mat4 viewProj;
@@ -15,6 +17,8 @@ layout(location = 0) out vec3 vColor;
 layout(location = 1) out vec3 vWorld;
 layout(location = 2) out float vAo;
 layout(location = 3) out vec2 vLight;
+layout(location = 4) out vec3 vTex;
+layout(location = 5) flat out uint vMaterial;
 
 void main() {
 	gl_Position = pc.viewProj * vec4(inPos, 1.0);
@@ -22,4 +26,6 @@ void main() {
 	vWorld = inPos;
 	vAo = inAo;
 	vLight = inLight;
+	vTex = inTex;
+	vMaterial = inMaterial;
 }

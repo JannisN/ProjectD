@@ -7,6 +7,7 @@ import functions;
 import utils;
 import mc.world;
 import mc.redstone : Change;
+import mc.rails : placeRail;
 
 enum int pushLimit = 12; // blocks a piston can move
 enum float blastRadius = 3.6f;
@@ -22,9 +23,14 @@ private bool pushable(ubyte b) {
 	return isOpaqueCube(b);
 }
 
+// sand and the like can drop into these (what stands there breaks)
+bool givesWay(ubyte b) {
+	return breaksWhenPushed(b);
+}
+
 // is in the way of nothing: it is replaced when something is pushed into its place
 private bool breaksWhenPushed(ubyte b) {
-	return b == Block.air || b == Block.water || (b >= Block.leverOff && b <= Block.wireOn) || b == Block.inverterOn || b == Block.inverterOff;
+	return b == Block.air || b == Block.water || needsGround(b) || (b >= Block.leverOff && b <= Block.wireOn) || b == Block.inverterOn || b == Block.inverterOff;
 }
 
 // extends the retracted piston at (x, y, z), false if something is in the way
@@ -82,7 +88,8 @@ void setDoor(ref World world, int x, int y, int z, bool open, ref Vector!Change 
 	}
 }
 
-// Everything that changing one block causes: the other half of a door or piston appears or disappears.
+// Everything that changing one block causes: the other half of a door or piston appears or disappears, rails
+// connect. The first change is the block itself.
 // false: the block cannot be placed there
 bool edit(ref World world, int x, int y, int z, ubyte block, ref Vector!Change changes) {
 	ubyte old = world.getBlock(x, y, z);
@@ -91,7 +98,8 @@ bool edit(ref World world, int x, int y, int z, ubyte block, ref Vector!Change c
 		ubyte above = world.getBlock(x, y + 1, z);
 		if (above != Block.air && above != Block.water) return false;
 	}
-	put(changes, x, y, z, block);
+	if (isRail(block)) placeRail(world, x, y, z, block, changes);
+	else put(changes, x, y, z, block);
 	// remove what belonged to the old block
 	if (isDoor(old) && !isDoor(block)) {
 		int other = doorUpper(old) ? y - 1 : y + 1;

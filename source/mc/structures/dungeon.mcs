@@ -19,6 +19,7 @@ block S stone
 block P planks
 block W wood
 block L lamp
+block i torch
 block R redstoneBlock
 block T tnt
 block s sand
@@ -158,7 +159,7 @@ layer
 mm>mm
 m...m
 m...m
-m...m
+mi..m
 m...m
 m...m
 mm>mm
