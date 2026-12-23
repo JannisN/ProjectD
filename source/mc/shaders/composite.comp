@@ -1,0 +1,27 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// Applies the albedo and tone mapping. See common.glsl.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "common.glsl"
+
+void main() {
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 size = frameSize();
+	if (pixel.x >= size.x || pixel.y >= size.y) return;
+
+	vec3 light = loadFiltered(pc.pass.y, pixel).rgb;
+	vec3 albedo = imageLoad(albedoImage, pixel).rgb;
+	vec3 color = light * albedo;
+
+	// tone mapping and gamma
+	vec3 mapped = color / (color + vec3(0.8));
+	mapped = pow(mapped * 1.35, vec3(1.0 / 2.2));
+
+	imageStore(sceneColor, pixel, vec4(clamp(mapped, 0.0, 1.0), 1.0));
+	vec4 g = loadG(pc.pass.x, pixel);
+	float z = g.w < 0.0 ? 1e6 : g.w * dot(rayDirection(vec2(pixel) + 0.5), frame.forward.xyz);
+	imageStore(sceneDepth, pixel, vec4(z));
+}

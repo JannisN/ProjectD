@@ -1,0 +1,98 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// Temporal accumulation with reprojection, see common.glsl
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "common.glsl"
+
+void main() {
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 size = frameSize();
+	if (pixel.x >= size.x || pixel.y >= size.y) return;
+	uint cur = pc.pass.x;
+	uint prev = cur ^ 1u;
+
+	vec3 noisy = imageLoad(noisyImage, pixel).rgb;
+	float lum = luminance(noisy);
+	vec4 g = loadG(cur, pixel);
+
+	// luminance statistics of the 3x3 neighbourhood, used while the history is short
+	float sum = 0.0, sum2 = 0.0;
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) {
+			ivec2 q = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
+			float lq = luminance(imageLoad(noisyImage, q).rgb);
+			sum += lq;
+			sum2 += lq * lq;
+		}
+	}
+	float spatialVariance = max(sum2 / 9.0 - (sum / 9.0) * (sum / 9.0), 0.0);
+
+	if (g.w < 0.0) {
+		// sky, nothing to accumulate
+		storeHistory(cur, pixel, vec4(noisy, 1.0));
+		storeMoments(cur, pixel, vec4(lum, lum * lum, 0.0, 0.0));
+		storeFiltered(0u, pixel, vec4(noisy, 0.0));
+		return;
+	}
+
+	// where was this surface point in the last frame
+	vec3 dir = rayDirection(vec2(pixel) + 0.5);
+	vec3 world = frame.pos.xyz + dir * g.w;
+	vec3 v = world - frame.prevPos.xyz;
+	float z = dot(v, frame.prevForward.xyz);
+	float dist = length(v);
+
+	vec3 historyColor = vec3(0.0);
+	vec2 historyMoments = vec2(0.0);
+	float historyLength = 0.0;
+	float weightSum = 0.0;
+	if (frame.settings.x == 0u && z > 0.01) {
+		vec2 ndc = vec2(
+			dot(v, frame.prevRight.xyz) / (z * frame.prevForward.w * frame.prevRight.w),
+			-dot(v, frame.prevUp.xyz) / (z * frame.prevForward.w));
+		vec2 pf = (ndc * 0.5 + 0.5) * vec2(size) - 0.5;
+		ivec2 base = ivec2(floor(pf));
+		vec2 fr = pf - vec2(base);
+		for (int j = 0; j < 2; j++) {
+			for (int i = 0; i < 2; i++) {
+				ivec2 q = base + ivec2(i, j);
+				if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
+				vec4 gp = loadG(prev, q);
+				// same surface? (distance along the ray and normal)
+				if (gp.w < 0.0 || abs(gp.w - dist) > 0.05 * dist + 0.05 || dot(gp.xyz, g.xyz) < 0.85) continue;
+				float w = (i == 0 ? 1.0 - fr.x : fr.x) * (j == 0 ? 1.0 - fr.y : fr.y);
+				vec4 h = loadHistory(prev, q);
+				historyColor += w * h.rgb;
+				historyLength += w * h.a;
+				historyMoments += w * loadMoments(prev, q).rg;
+				weightSum += w;
+			}
+		}
+	}
+
+	vec3 color;
+	vec2 mom;
+	float len;
+	if (weightSum > 0.01) {
+		historyColor /= weightSum;
+		historyMoments /= weightSum;
+		historyLength /= weightSum;
+		len = min(historyLength + 1.0, float(frame.settings.y));
+		float alpha = 1.0 / len;
+		color = mix(historyColor, noisy, alpha);
+		mom = mix(historyMoments, vec2(lum, lum * lum), alpha);
+	} else {
+		len = 1.0;
+		color = noisy;
+		mom = vec2(lum, lum * lum);
+	}
+	float variance = max(mom.y - mom.x * mom.x, 0.0);
+	if (len < 4.0) variance = max(variance, spatialVariance);
+
+	storeHistory(cur, pixel, vec4(color, len));
+	storeMoments(cur, pixel, vec4(mom, 0.0, 0.0));
+	storeFiltered(0u, pixel, vec4(color, variance));
+}
