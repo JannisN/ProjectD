@@ -60,18 +60,21 @@ void main() {
 	vec3 hi = mean + 1.25 * sigma;
 
 	// reproject
-	float z = min(imageLoad(sceneDepth, nearest).r, 4000.0);
+	float z = imageLoad(sceneDepth, nearest).r;
+	bool held = z < 0.0; // what the player holds stays where it is on the screen
+	z = min(abs(z), 4000.0);
 	vec2 ndc = uv * 2.0 - 1.0;
 	vec3 dirU = frame.forward.xyz + frame.right.xyz * (ndc.x * frame.forward.w * frame.right.w) - frame.up.xyz * (ndc.y * frame.forward.w);
 	vec3 world = frame.pos.xyz + dirU * z;
 	vec3 v = world - frame.prevPos.xyz;
 	float zp = dot(v, frame.prevForward.xyz);
 	vec3 result = current;
-	if (frame.target.z == 0u && zp > 0.01) {
+	if (frame.target.z == 0u && (zp > 0.01 || held)) {
 		vec2 ndcPrev = vec2(
 			dot(v, frame.prevRight.xyz) / (zp * frame.prevForward.w * frame.prevRight.w),
 			-dot(v, frame.prevUp.xyz) / (zp * frame.prevForward.w));
 		vec2 pf = (ndcPrev * 0.5 + 0.5) * vec2(outSize) - 0.5;
+		if (held) pf = vec2(pixel);
 		if (all(greaterThanEqual(pf, vec2(-0.5))) && all(lessThan(pf, vec2(outSize) - 0.5))) {
 			ivec2 pb = ivec2(floor(pf));
 			vec2 pfr = pf - vec2(pb);

@@ -13,11 +13,12 @@ void main() {
 	if (pixel.x >= size.x || pixel.y >= size.y) return;
 
 	vec3 light = loadFiltered(pc.pass.y, pixel).rgb;
-	vec3 albedo = imageLoad(albedoImage, pixel).rgb;
-	vec3 color = light * albedo;
+	vec4 albedo = imageLoad(albedoImage, pixel);
+	vec3 color = light * albedo.rgb;
 
 	imageStore(sceneColor, pixel, vec4(tonemap(color), 1.0));
 	vec4 g = loadG(pc.pass.x, pixel);
 	float z = g.w < 0.0 ? 1e6 : g.w * dot(rayDirection(vec2(pixel) + 0.5), frame.forward.xyz);
-	imageStore(sceneDepth, pixel, vec4(z));
+	// negative: moves with the camera
+	imageStore(sceneDepth, pixel, vec4(albedo.a < 0.5 ? -z : z));
 }

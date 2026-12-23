@@ -10,6 +10,6 @@ layout(set = 0, binding = FRAME_BINDING, std140) uniform Frame {
 	vec4 prevUp;
 	vec4 sun;
 	uvec4 misc; // x: frame number, y: bounces, z: width, w: height (of the rendered image)
-	uvec4 settings; // x: 1 = discard the history, y: maximum history length, z: set of textures (detail.glsl)
+	uvec4 settings; // x: 1 = discard the history, y: maximum history length, z: blocks that a texture covers (detail.glsl)
 	uvec4 target; // x, y: size of the output image, z: 1 = discard the anti aliasing history
 } frame;

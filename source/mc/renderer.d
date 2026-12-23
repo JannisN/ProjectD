@@ -6,8 +6,10 @@ module mc.renderer;
 //  - path tracer: compute shader with hardware ray queries (bottom level acceleration structure per
 //    chunk mesh, top level acceleration structure rebuilt every frame), followed by a denoiser
 //    (temporal reprojection, a-trous wavelet filter, composite), see shaders/common.glsl
-// Both render at renderScale * window size and finish with temporal anti aliasing / upscaling (shaders/taa.comp).
+// Both render at settings.scale * window size and finish with temporal anti aliasing / upscaling (shaders/taa.comp).
 // The heads up display (hud.d) is drawn on top at window resolution (shaders/hud.vert, hud.frag).
+//
+// After initialize() everything runs in the render thread, which also has the loop that calls it (render_thread.d).
 
 import vulkan;
 import vulkan_core;
@@ -18,11 +20,16 @@ import utils;
 import mc.mesh;
 import mc.vmath;
 import mc.hud : HudVertex;
+import mc.perf;
+import mc.render_thread : Frame, MeshHandle, RenderSettings;
+import mc.textures;
+import mc.texture_images;
 import png;
 import core.stdc.string : memcpy, memset;
 
 enum uint maxInstances = 4096; // enough for the largest render distance
 enum uint maxPlayerVertices = 64 * 1024; // the models of players and entities, rebuilt every frame
+enum uint maxHeldVertices = 4 * 1024; // what the player holds in the hand
 enum float nearPlane = 0.05f;
 enum float farPlane = 400.0f;
 enum uint maxHudVertices = 393216; // the inventory of the survival mode is full of icons
@@ -35,6 +42,7 @@ struct GpuMesh {
 	uint vertexCount; // vertices in use
 	uint capacity; // vertices that fit into the buffer
 	uint listIndex;
+	bool dynamic; // has other vertices in every frame
 	bool blasReady;
 	// ray tracing
 	AllocatedResource!Buffer blasBuffer;
@@ -51,7 +59,7 @@ struct RasterPush {
 	float[16] viewProj;
 	float[4] camPos;
 	float[4] sun;
-	uint[4] settings; // set of textures
+	float[4] settings; // blocks that a texture covers
 }
 static assert(RasterPush.sizeof == 112); // (every device allows 128)
 
@@ -68,18 +76,6 @@ struct ShadowParams {
 	float[16] lightViewProj;
 }
 
-// meshes of the current frame
-struct MeshList {
-	Vector!(GpuMesh*) items;
-	size_t count;
-
-	void add(GpuMesh* m) {
-		if (m is null || m.vertexCount == 0 || count >= maxInstances - 1) return;
-		if (items.length <= count) items.resize(count + 64);
-		items[count++] = m;
-	}
-}
-
 // uniform buffer of the path tracing passes (std140, see shaders/common.glsl)
 struct FrameParams {
 	float[4] pos;
@@ -92,7 +88,7 @@ struct FrameParams {
 	float[4] prevUp;
 	float[4] sun;
 	uint[4] misc; // frame number, bounces, width, height
-	uint[4] settings; // discard history, maximum history length, set of textures
+	uint[4] settings; // discard history, maximum history length, blocks that a texture covers
 	uint[4] target; // size of the output image, discard the anti aliasing history
 }
 
@@ -117,15 +113,24 @@ struct TargetImage {
 
 enum uint atrousIterations = 4;
 
+// one of the images of a set of textures, see textures.d
+struct TextureArray {
+	AllocatedResource!Image image;
+	ImageView view;
+}
+
 struct Renderer {
 	bool rtSupported; // the device can ray trace
-	bool pathTracing; // current mode
+	RenderSettings settings; // of the current frame
+	bool needsResize; // the swapchain does not fit anymore
 	bool initialized;
+	private bool haveImage; // that can be drawn into
+	private uint imageIndex;
+	private int requestedWidth, requestedHeight; // size of the window in the last frame
+	private bool discardHistory;
+	private uint draws, triangles; // of the current frame
 	VkExtent2D extent; // window
 	VkExtent2D renderExtent; // scene resolution
-	float renderScale = 1.0f;
-	bool taaEnabled = true;
-	uint textures = 1; // 0: 8 x 8, 1: 16 x 16, 2: 128 x 128 texels per block, see shaders/detail.glsl
 
 	Instance instance;
 	Device device;
@@ -134,6 +139,15 @@ struct Renderer {
 	MemoryAllocator memoryAllocator;
 	Queue* queue;
 	Fence fence;
+
+	// the times of the passes
+	QueryPool queries;
+	private bool canMeasure;
+	private ulong timestampMask;
+	private bool[GpuPass.count] measuredPass; // in this frame
+	private FramePerf perf;
+	private double meshBytes = 0;
+	private uint meshCount;
 	VkMemoryAllocateFlagsInfo flagsInfo;
 
 	Surface surface;
@@ -176,12 +190,15 @@ struct Renderer {
 	AllocatedResource!Buffer instanceBuffer;
 	AllocatedResource!Buffer meshTable;
 
+	TextureArray[2][textureSets] textures; // colors and normals of every set, loaded when they are needed
+	private bool[textureSets] texturesLoaded;
+	Sampler textureSampler;
+	private int boundTextures = -1; // the set that the rasterizer uses
+
 	Vector!(GpuMesh*) meshes; // all meshes, null = free slot
-	GpuMesh* playerMesh;
-	MeshList opaqueList; // visible meshes
-	MeshList waterList; // visible transparent meshes
-	float fogEnd = 100; // rasterizer: blocks at which the distance fog is complete
-	MeshList shadowList; // rasterizer: everything that casts shadows, also outside of the view
+	private Vector!(GpuMesh*) byHandle; // the meshes of the game thread
+	GpuMesh* playerMesh; // players and entities
+	GpuMesh* heldMesh; // what the player holds in the hand
 
 	// lighting of the rasterizer (declared after the resources it uses, so that it is destroyed first)
 	Shader waterShader;
@@ -232,7 +249,7 @@ struct Renderer {
 
 	// ---- setup ----
 
-	bool initialize(Window)(ref Window window, bool wantPathTracing) {
+	bool initialize(Window)(ref Window window) {
 		version (OSX) {
 			enum uint apiVersion = VK_API_VERSION_1_0;
 		} else {
@@ -249,12 +266,13 @@ struct Renderer {
 			return false;
 		}
 		rtSupported = !envFlagSet("MC_NO_RT") && instance.physicalDevices[0].hasExtensions(array("VK_KHR_swapchain", "VK_KHR_acceleration_structure", "VK_KHR_ray_query", "VK_KHR_spirv_1_4", "VK_KHR_deferred_host_operations", "VK_KHR_shader_float_controls"));
-		pathTracing = wantPathTracing && rtSupported;
 
 		VkPhysicalDeviceFeatures features;
 		features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
 		features.shaderStorageImageReadWithoutFormat = VK_TRUE;
 		features.independentBlend = VK_TRUE; // water blends the color but not the depth output
+		bool anisotropy = instance.physicalDevices[0].features.samplerAnisotropy != 0;
+		features.samplerAnisotropy = anisotropy ? VK_TRUE : VK_FALSE; // textures on surfaces that are seen from the side
 		const(char)*[6] extensionStorage;
 		extensionStorage[0] = "VK_KHR_swapchain";
 		extensionStorage[1] = "VK_KHR_acceleration_structure";
@@ -291,6 +309,11 @@ struct Renderer {
 		fragShader = device.createShader(fragSource);
 		createBuffer(frameBuffer, FrameParams.sizeof, VkBufferUsageFlagBits.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, false, 256);
 		createRenderPass();
+		initQueries();
+		// (detail.glsl keeps the texels sharp when they are near)
+		auto repeat = VkSamplerAddressMode.VK_SAMPLER_ADDRESS_MODE_REPEAT;
+		textureSampler = Sampler(device, VkFilter.VK_FILTER_LINEAR, VkFilter.VK_FILTER_LINEAR, VkSamplerMipmapMode.VK_SAMPLER_MIPMAP_MODE_LINEAR,
+			repeat, repeat, repeat, 0, anisotropy ? VK_TRUE : VK_FALSE, anisotropy ? 8 : 1, VK_FALSE, VkCompareOp.VK_COMPARE_OP_ALWAYS, 0, maxTextureLevels, VkBorderColor.VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE, VK_FALSE);
 		initTaa();
 		initHud();
 		initLighting();
@@ -304,9 +327,19 @@ struct Renderer {
 		glfwGetFramebufferSize(window.window, &w, &h);
 		createSwapchain(w, h);
 
-		// the players are a dynamic mesh with a fixed size, unused vertices are degenerate triangles
+		// the players are a dynamic mesh with a fixed size
 		playerMesh = createMeshWithCapacity(null, 0, maxPlayerVertices);
+		heldMesh = createMeshWithCapacity(null, 0, maxHeldVertices);
+		playerMesh.dynamic = heldMesh.dynamic = true;
 		return true;
+	}
+
+	private void initQueries() {
+		uint bits = instance.physicalDevices[0].queueFamilyProperties[0].timestampValidBits;
+		canMeasure = bits > 0;
+		if (!canMeasure) return;
+		timestampMask = bits >= 64 ? ulong.max : (1UL << bits) - 1;
+		queries = QueryPool(device, VkQueryType.VK_QUERY_TYPE_TIMESTAMP, GpuPass.count * 2, 0);
 	}
 
 	private static bool envFlagSet(const(char)* name) {
@@ -448,9 +481,11 @@ struct Renderer {
 		enum fragment = VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT;
 		rasterSetLayout = device.createDescriptorSetLayout(array(
 			VkDescriptorSetLayoutBinding(0, uniform, 1, fragment, null),
-			VkDescriptorSetLayoutBinding(1, sampled, 1, fragment, null)
+			VkDescriptorSetLayoutBinding(1, sampled, 1, fragment, null),
+			VkDescriptorSetLayoutBinding(2, sampled, 1, fragment, null), // textures
+			VkDescriptorSetLayoutBinding(3, sampled, 1, fragment, null) // normal maps
 		));
-		rasterPool = device.createDescriptorPool(0, 1, array(VkDescriptorPoolSize(uniform, 1), VkDescriptorPoolSize(sampled, 1)));
+		rasterPool = device.createDescriptorPool(0, 1, array(VkDescriptorPoolSize(uniform, 1), VkDescriptorPoolSize(sampled, 3)));
 		rasterSet = rasterPool.allocateSet(rasterSetLayout);
 		rasterSet.write(array!VkWriteDescriptorSet(
 			WriteDescriptorSet(0, uniform, shadowParams.buffer),
@@ -573,6 +608,58 @@ struct Renderer {
 		));
 	}
 
+	// colors and normal maps of one set. Used by the current frame
+	private void useTextures(int set) {
+		enum sampled = VkDescriptorType.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		enum layout = VkImageLayout.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		if (!texturesLoaded[set]) {
+			texturesLoaded[set] = true;
+			loadTextures(textures[set][0], set, false);
+			loadTextures(textures[set][1], set, true);
+		}
+		if (boundTextures == set) return;
+		boundTextures = set;
+		rasterSet.write(array!VkWriteDescriptorSet(
+			WriteDescriptorSet(2, 0, 1, sampled, textureSampler.sampler, textures[set][0].view, layout),
+			WriteDescriptorSet(3, 0, 1, sampled, textureSampler.sampler, textures[set][1].view, layout)
+		));
+	}
+
+	private void loadTextures(ref TextureArray to, int set, bool normals) {
+		TextureData data;
+		data.load(set, normals);
+		assert(data.ok, "an image in textures/ has the wrong size");
+		AllocatedResource!Buffer staging;
+		createBuffer(staging, data.pixels.length, VkBufferUsageFlagBits.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false, 16);
+		writeBuffer(staging, data.pixels.ptr, data.pixels.length);
+
+		// colors are stored as sRGB, the gpu converts them
+		auto format = normals ? VkFormat.VK_FORMAT_R8G8B8A8_UNORM : VkFormat.VK_FORMAT_R8G8B8A8_SRGB;
+		uint size = tileSize(set), levels = levelCount(set);
+		auto range = VkImageSubresourceRange(VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, textureLayers);
+		to.image = AllocatedResource!Image(device.createImage(0, VkImageType.VK_IMAGE_TYPE_2D, format, VkExtent3D(size, size, 1), levels, textureLayers, VkSampleCountFlagBits.VK_SAMPLE_COUNT_1_BIT, VkImageTiling.VK_IMAGE_TILING_OPTIMAL, VkImageUsageFlagBits.VK_IMAGE_USAGE_SAMPLED_BIT | VkImageUsageFlagBits.VK_IMAGE_USAGE_TRANSFER_DST_BIT, VkImageLayout.VK_IMAGE_LAYOUT_UNDEFINED));
+		memoryAllocator.allocate(to.image, VkMemoryPropertyFlagBits.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+		cmdBuffer.begin();
+		cmdBuffer.pipelineBarrier(
+			VkPipelineStageFlagBits.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VkPipelineStageFlagBits.VK_PIPELINE_STAGE_TRANSFER_BIT, 0, [], [],
+			array(imageMemoryBarrier(0, VkAccessFlagBits.VK_ACCESS_TRANSFER_WRITE_BIT, VkImageLayout.VK_IMAGE_LAYOUT_UNDEFINED, VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, to.image.image, range))
+		);
+		foreach (level; 0 .. levels) {
+			cmdBuffer.copyBufferToImage(staging, to.image, VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, data.offsets[level], 0, 0,
+				VkImageSubresourceLayers(VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT, level, 0, textureLayers), VkOffset3D(0, 0, 0), VkExtent3D(size >> level, size >> level, 1));
+		}
+		cmdBuffer.pipelineBarrier(
+			VkPipelineStageFlagBits.VK_PIPELINE_STAGE_TRANSFER_BIT, VkPipelineStageFlagBits.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VkPipelineStageFlagBits.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, [], [],
+			array(imageMemoryBarrier(VkAccessFlagBits.VK_ACCESS_TRANSFER_WRITE_BIT, VkAccessFlagBits.VK_ACCESS_SHADER_READ_BIT, VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VkImageLayout.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, to.image.image, range))
+		);
+		cmdBuffer.end();
+		queue.submit(cmdBuffer, fence);
+		fence.wait();
+		fence.reset();
+		cmdBuffer.reset();
+		to.view = ImageView(device, to.image, VkImageViewType.VK_IMAGE_VIEW_TYPE_2D_ARRAY, format, identityMapping(), range);
+	}
+
 	private void initPathTracer() {
 		enum string traceSource = import("pathtrace_comp.spv");
 		enum string temporalSource = import("temporal_comp.spv");
@@ -595,9 +682,12 @@ struct Renderer {
 			VkDescriptorSetLayoutBinding(7, image, 2, compute, null), // filtered
 			VkDescriptorSetLayoutBinding(8, image, 1, compute, null), // scene color
 			VkDescriptorSetLayoutBinding(9, VkDescriptorType.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, compute, null),
-			VkDescriptorSetLayoutBinding(10, image, 1, compute, null) // scene depth
+			VkDescriptorSetLayoutBinding(10, image, 1, compute, null), // scene depth
+			VkDescriptorSetLayoutBinding(11, VkDescriptorType.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, compute, null), // textures
+			VkDescriptorSetLayoutBinding(12, VkDescriptorType.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, compute, null) // normal maps
 		));
 		rtPool = device.createDescriptorPool(0, 1, array(
+			VkDescriptorPoolSize(VkDescriptorType.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2),
 			VkDescriptorPoolSize(VkDescriptorType.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1),
 			VkDescriptorPoolSize(image, 13),
 			VkDescriptorPoolSize(VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1),
@@ -642,9 +732,13 @@ struct Renderer {
 
 	// ---- meshes ----
 
-	GpuMesh* createMesh(const(Vertex)[] vertices) {
-		if (vertices.length == 0) return null;
-		return createMeshWithCapacity(vertices.ptr, cast(uint) vertices.length, cast(uint) vertices.length);
+	void createMesh(MeshHandle handle, const(Vertex)[] vertices) {
+		if (handle >= byHandle.length) byHandle.resize(handle + handle / 2 + 64);
+		byHandle[handle] = createMeshWithCapacity(vertices.ptr, cast(uint) vertices.length, cast(uint) vertices.length);
+	}
+
+	private GpuMesh* find(MeshHandle handle) {
+		return handle < byHandle.length ? byHandle[handle] : null;
 	}
 
 	private GpuMesh* createMeshWithCapacity(const(Vertex)* vertices, uint count, uint capacity) {
@@ -657,6 +751,8 @@ struct Renderer {
 			usage |= VkBufferUsageFlagBits.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VkBufferUsageFlagBits.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VkBufferUsageFlagBits.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
 		}
 		createBuffer(m.vertexBuffer, capacity * Vertex.sizeof, usage, rtSupported, 16);
+		meshBytes += capacity * Vertex.sizeof;
+		meshCount++;
 		if (count > 0) writeBuffer(m.vertexBuffer, vertices, count * Vertex.sizeof);
 		// register
 		size_t slot = meshes.length;
@@ -672,8 +768,10 @@ struct Renderer {
 		return m;
 	}
 
-	void destroyMesh(GpuMesh* m) {
+	void destroyMesh(MeshHandle handle) {
+		GpuMesh* m = find(handle);
 		if (m is null) return;
+		byHandle[handle] = null;
 		// (the gpu is idle between frames)
 		foreach (i; 0 .. pendingCount) {
 			if (pending[i] is m) pending[i] = null;
@@ -683,7 +781,9 @@ struct Renderer {
 	}
 
 	private void freeMesh(GpuMesh* m) {
-		m.destroy();
+		meshBytes -= m.capacity * Vertex.sizeof;
+		meshCount--;
+		destroy(*m); // (m.destroy() would only set the pointer to null)
 		free(m);
 	}
 
@@ -731,7 +831,7 @@ struct Renderer {
 		if (m.blasReady) return;
 		m.blasReady = true;
 		setupBlas(m);
-		if (m !is playerMesh) {
+		if (!m.dynamic) {
 			if (pending.length <= pendingCount) pending.resize(pendingCount + 64);
 			pending[pendingCount++] = m;
 		}
@@ -745,32 +845,21 @@ struct Renderer {
 		VkDeviceAddress address = m.scratch.getDeviceAddress();
 		address = (address + 255) & ~cast(VkDeviceAddress) 255;
 		buildInfo.scratchData.deviceAddress = address;
+		m.rangeInfo.primitiveCount = m.vertexCount / 3;
 		cmdBuffer.buildAccelerationStructures((&buildInfo)[0 .. 1], array(&m.rangeInfo));
 	}
 
 	// ---- per frame data ----
 
-	void beginDrawList() {
-		opaqueList.count = 0;
-		waterList.count = 0;
-		shadowList.count = 0;
-	}
-
-	// replaces the player models, the vertices of all players
-	void setPlayers(const(Vertex)[] vertices) {
-		uint n = cast(uint) (vertices.length > maxPlayerVertices ? maxPlayerVertices : vertices.length);
-		playerMesh.vertexCount = n;
-		// write the whole buffer, unused vertices are zero (degenerate triangles)
-		Memory* memory = &cast(Memory) playerMesh.vertexBuffer.allocatedMemory.allocatorList.memory;
-		size_t total = playerMesh.capacity * Vertex.sizeof;
-		ubyte* p = cast(ubyte*) memory.map(playerMesh.vertexBuffer.allocatedMemory.allocation.offset, total);
-		memset(p, 0, total);
-		if (n > 0) memcpy(p, vertices.ptr, n * Vertex.sizeof);
-		memory.unmap();
+	// replaces the vertices of a mesh that is different in every frame
+	private void setVertices(GpuMesh* m, const(Vertex)[] vertices) {
+		// (whole triangles)
+		m.vertexCount = cast(uint) (vertices.length > m.capacity ? m.capacity / 3 * 3 : vertices.length);
+		writeBuffer(m.vertexBuffer, vertices.ptr, m.vertexCount * Vertex.sizeof);
 	}
 
 	// the heads up display of the next frame
-	void setHud(const(HudVertex)[] vertices) {
+	private void setHud(const(HudVertex)[] vertices) {
 		hudVertexCount = cast(uint) (vertices.length > maxHudVertices ? maxHudVertices : vertices.length);
 		writeBuffer(hudVertexBuffer, vertices.ptr, hudVertexCount * HudVertex.sizeof);
 	}
@@ -780,10 +869,17 @@ struct Renderer {
 	void resize(int width, int height) {
 		if (width <= 0 || height <= 0) return;
 		vkDeviceWaitIdle(device.device);
+		haveImage = false;
+		needsResize = false;
 		createSwapchain(width, height);
 	}
 
 	private void createSwapchain(int width, int height) {
+		capabilities = instance.physicalDevices[0].getSurfaceCapabilities(surface);
+		if (capabilities.maxImageExtent.width == 0 || capabilities.maxImageExtent.height == 0) {
+			needsResize = true; // minimized
+			return;
+		}
 		hudFramebuffers.resize(0);
 		hudPipeline.destroy();
 		swapchainViews.resize(0);
@@ -796,7 +892,6 @@ struct Renderer {
 		skyPipeline.destroy();
 		destroyTargets();
 
-		capabilities = instance.physicalDevices[0].getSurfaceCapabilities(surface);
 		extent.width = cast(uint) width;
 		extent.height = cast(uint) height;
 		if (extent.width < capabilities.minImageExtent.width) extent.width = capabilities.minImageExtent.width;
@@ -829,8 +924,8 @@ struct Renderer {
 			vkDestroySwapchainKHR(device.device, oldSwapchain, null);
 		}
 
-		renderExtent.width = cast(uint) (extent.width * renderScale);
-		renderExtent.height = cast(uint) (extent.height * renderScale);
+		renderExtent.width = cast(uint) (extent.width * settings.scale);
+		renderExtent.height = cast(uint) (extent.height * settings.scale);
 		if (renderExtent.width < 16) renderExtent.width = 16;
 		if (renderExtent.height < 16) renderExtent.height = 16;
 		if (renderExtent.width > extent.width) renderExtent.width = extent.width;
@@ -852,14 +947,6 @@ struct Renderer {
 			hudFramebuffers[i] = hudRenderPass.createFramebuffer(array(swapchainViews[i].imageView), extent.width, extent.height, 1);
 		}
 		createHudPipeline();
-	}
-
-	// 1.0 = native resolution, smaller values render less pixels and upscale them
-	void setScale(float scale) {
-		if (scale < 0.25f) scale = 0.25f;
-		if (scale > 1.0f) scale = 1.0f;
-		renderScale = scale;
-		if (initialized) resize(cast(int) extent.width, cast(int) extent.height);
 	}
 
 	private void destroyTargets() {
@@ -996,18 +1083,50 @@ struct Renderer {
 
 	// ---- drawing ----
 
-	// path tracer: resetHistory throws away the accumulated lighting, maxHistory limits how many frames are averaged
-	// returns false if nothing was presented
-	bool render(ref Camera camera, Vec3 sun, bool resetHistory, uint maxHistory, float time) {
-		if (extent.width == 0 || extent.height == 0) return false;
-		uint imageIndex = swapchain.aquireNextImage(null, fence);
-		if (swapchain.result.result != VkResult.VK_SUCCESS && swapchain.result.result != VkResult.VK_SUBOPTIMAL_KHR) {
+	// Waits until there is an image to draw into. False: not yet, or needsResize is set
+	bool acquire() {
+		if (haveImage) return true;
+		if (needsResize) return false;
+		enum ulong patience = 100_000_000; // nanoseconds. A hidden window may never get an image
+		imageIndex = swapchain.aquireNextImage(patience, null, fence);
+		VkResult result = swapchain.result.result;
+		if (result != VkResult.VK_SUCCESS && result != VkResult.VK_SUBOPTIMAL_KHR) {
 			// the fence is not signaled in this case
-			resize(cast(int) extent.width, cast(int) extent.height);
+			if (result != VkResult.VK_TIMEOUT && result != VkResult.VK_NOT_READY) needsResize = true;
 			return false;
 		}
 		fence.wait();
 		fence.reset();
+		haveImage = true;
+		return true;
+	}
+
+	// Records everything that the gpu has to do for a frame. False: there is no image to draw into
+	bool prepare(ref Frame f) {
+		bool resized = f.width != requestedWidth || f.height != requestedHeight || needsResize || f.settings.scale != settings.scale;
+		bool changed = resized || f.settings.pathTracing != settings.pathTracing || f.settings.textures != settings.textures;
+		settings = f.settings;
+		if (!rtSupported) settings.pathTracing = false;
+		if (changed || f.resetHistory) discardHistory = true;
+		if (resized) {
+			requestedWidth = f.width;
+			requestedHeight = f.height;
+			resize(f.width, f.height);
+		}
+		if (!acquire()) return false;
+		useTextures(settings.textures);
+		setVertices(playerMesh, f.creatures.slice());
+		setVertices(heldMesh, f.held.slice());
+		setHud(f.hud.slice());
+		draws = triangles = 0;
+		measuredPass = false;
+
+		Camera camera = f.camera;
+		Vec3 sun = f.sun;
+		uint maxHistory = f.maxHistory;
+		bool resetHistory = discardHistory;
+		discardHistory = false;
+		bool pathTracing = settings.pathTracing, taaEnabled = settings.antiAliasing;
 
 		float aspect = cast(float) extent.width / cast(float) extent.height;
 		if (!havePrevCamera) {
@@ -1029,20 +1148,21 @@ struct Renderer {
 		params.sun[0] = sun.x;
 		params.sun[1] = sun.y;
 		params.sun[2] = sun.z;
-		params.sun[3] = time; // twinkling of the stars
+		params.sun[3] = f.time; // twinkling of the stars
 		params.misc[0] = frameNumber;
 		params.misc[1] = 3; // bounces
 		params.misc[2] = renderExtent.width;
 		params.misc[3] = renderExtent.height;
 		params.settings[0] = resetHistory ? 1 : 0;
 		params.settings[1] = maxHistory < 1 ? 1 : maxHistory;
-		params.settings[2] = textures;
+		params.settings[2] = textureBlocks[settings.textures];
 		params.target[0] = extent.width;
 		params.target[1] = extent.height;
 		params.target[2] = resetTaa ? 1 : 0;
 		writeBuffer(frameBuffer, &params, FrameParams.sizeof);
 
 		cmdBuffer.begin();
+		if (canMeasure) cmdBuffer.resetQueryPool(queries, 0, GpuPass.count * 2);
 		auto colorRange = VkImageSubresourceRange(VkImageAspectFlagBits.VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
 		if (targetsNeedInit) {
 			targetsNeedInit = false;
@@ -1056,19 +1176,30 @@ struct Renderer {
 			}
 		}
 		if (pathTracing) {
-			recordPathTracing(imageIndex);
+			recordPathTracing(f);
 		} else {
-			recordShadows(camera, sun);
-			recordRaster(camera, sun, aspect, jitterX, jitterY, time);
+			recordShadows(f);
+			recordRaster(f, aspect, jitterX, jitterY);
 		}
+		beginPass(GpuPass.antialiasing);
 		recordTaa(imageIndex);
+		endPass(GpuPass.antialiasing);
+		beginPass(GpuPass.hud);
 		recordHud(imageIndex);
+		endPass(GpuPass.hud);
 		cmdBuffer.end();
+		prevCamera = camera;
+		havePrevCamera = true;
+		return true;
+	}
+
+	// the gpu draws the frame, returns when it is finished
+	void submit() {
 		queue.submit(cmdBuffer, fence);
 		fence.wait();
 		fence.reset();
-		auto presentResult = queue.present(swapchain, imageIndex);
 		cmdBuffer.reset();
+		readTimes();
 
 		// the acceleration structures of new meshes are built
 		foreach (i; 0 .. pendingCount) {
@@ -1076,13 +1207,56 @@ struct Renderer {
 			pending[i] = null;
 		}
 		pendingCount = 0;
-		prevCamera = camera;
-		havePrevCamera = true;
 		frameNumber++;
-		if (presentResult != VkResult.VK_SUCCESS) {
-			resize(cast(int) extent.width, cast(int) extent.height);
+	}
+
+	void present() {
+		haveImage = false;
+		if (queue.present(swapchain, imageIndex) != VkResult.VK_SUCCESS) needsResize = true;
+	}
+
+	// ---- measuring ----
+
+	// the time between the two is measured. Every pass at most once per frame
+	private void beginPass(GpuPass pass) {
+		if (!canMeasure) return;
+		measuredPass[pass] = true;
+		cmdBuffer.writeTimestamp(VkPipelineStageFlagBits.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, pass * 2);
+	}
+	private void endPass(GpuPass pass) {
+		if (canMeasure) cmdBuffer.writeTimestamp(VkPipelineStageFlagBits.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, pass * 2 + 1);
+	}
+
+	private void readTimes() {
+		perf.gpu = 0;
+		perf.gpuTotal = 0;
+		if (!canMeasure) return;
+		double toMs = instance.physicalDevices[0].properties.limits.timestampPeriod * 1e-6;
+		ulong first = 0, last = 0;
+		foreach (i; 0 .. cast(int) GpuPass.count) {
+			if (!measuredPass[i]) continue;
+			ulong[2] t;
+			// the frame is finished, so they are there
+			if (queries.getResults(i * 2, 2, t.sizeof, t.ptr, ulong.sizeof, VkQueryResultFlagBits.VK_QUERY_RESULT_64_BIT) != VkResult.VK_SUCCESS) continue;
+			if (first == 0) first = t[0];
+			last = t[1];
+			perf.gpu[i] = cast(float) (((t[1] - t[0]) & timestampMask) * toMs);
 		}
-		return true;
+		perf.gpuTotal = cast(float) (((last - first) & timestampMask) * toMs);
+	}
+
+	// what is known about the frame that was drawn last
+	void measured(ref FramePerf p) {
+		p = perf;
+		p.gpuMeasured = canMeasure;
+		p.pathTracing = settings.pathTracing;
+		p.width = renderExtent.width;
+		p.height = renderExtent.height;
+		p.draws = draws;
+		p.triangles = triangles;
+		p.meshes = meshCount;
+		p.hudTriangles = hudVertexCount / 3;
+		p.meshMegabytes = cast(float) (meshBytes / (1024 * 1024));
 	}
 
 	private static void setCamera(ref float[4] pos, ref float[4] forward, ref float[4] right, ref float[4] up, ref Camera c, float aspect) {
@@ -1144,26 +1318,30 @@ struct Renderer {
 	}
 
 	// depth as seen from the sun, or from the moon at night
-	private void recordShadows(ref Camera camera, Vec3 sun) {
+	private void recordShadows(ref Frame f) {
+		Vec3 sun = f.sun;
 		Vec3 toLight = sun.y >= 0 ? sun : mul(sun, -1);
 		ShadowParams params;
-		params.lightViewProj = shadowMatrix(toLight, camera.pos, shadowRadius, 160.0f, shadowMapSize);
+		params.lightViewProj = shadowMatrix(toLight, f.camera.pos, shadowRadius, 160.0f, shadowMapSize);
 		writeBuffer(shadowParams, &params, ShadowParams.sizeof);
 
 		VkClearValue depthClear;
 		depthClear.depthStencil = VkClearDepthStencilValue(1.0f, 0);
+		beginPass(GpuPass.shadow);
 		cmdBuffer.beginRenderPass(shadowRenderPass, shadowFramebuffer, VkRect2D(VkOffset2D(0, 0), VkExtent2D(shadowMapSize, shadowMapSize)),
 			array(depthClear), VkSubpassContents.VK_SUBPASS_CONTENTS_INLINE);
 		cmdBuffer.bindPipeline(shadowPipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
 		cmdBuffer.pushConstants(shadowLayout, VkShaderStageFlagBits.VK_SHADER_STAGE_VERTEX_BIT, 0, float.sizeof * 16, params.lightViewProj.ptr);
-		foreach (i; 0 .. shadowList.count) {
-			drawMesh(shadowList.items[i]);
-		}
+		foreach (h; f.shadows.slice()) drawMesh(find(h));
 		drawMesh(playerMesh); // players and entities
 		cmdBuffer.endRenderPass();
+		endPass(GpuPass.shadow);
 	}
 
-	private void recordRaster(ref Camera camera, Vec3 sun, float aspect, float jitterX, float jitterY, float time) {
+	private void recordRaster(ref Frame f, float aspect, float jitterX, float jitterY) {
+		Camera camera = f.camera;
+		Vec3 sun = f.sun;
+		float time = f.time;
 		RasterPush push;
 		push.viewProj = viewProjection(camera, aspect, nearPlane, farPlane, jitterX, jitterY, renderExtent.width, renderExtent.height);
 		push.camPos[0] = camera.pos.x;
@@ -1173,11 +1351,12 @@ struct Renderer {
 		push.sun[0] = sun.x;
 		push.sun[1] = sun.y;
 		push.sun[2] = sun.z;
-		push.sun[3] = fogEnd;
-		push.settings[0] = textures;
+		push.sun[3] = f.fogEnd;
+		push.settings[0] = textureBlocks[settings.textures];
 
 		VkClearValue depthClear;
 		depthClear.depthStencil = VkClearDepthStencilValue(1.0f, 0);
+		beginPass(GpuPass.opaque);
 		cmdBuffer.beginRenderPass(renderPass, sceneFramebuffer, VkRect2D(VkOffset2D(0, 0), renderExtent),
 			array(VkClearValue(VkClearColorValue([0.0f, 0.0f, 0.0f, 1.0f])), // the sky draws over it
 			 VkClearValue(VkClearColorValue([1e6f, 0.0f, 0.0f, 0.0f])), depthClear), VkSubpassContents.VK_SUBPASS_CONTENTS_INLINE);
@@ -1193,19 +1372,17 @@ struct Renderer {
 		cmdBuffer.bindPipeline(rasterPipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
 		cmdBuffer.pushConstants(rasterLayout, VkShaderStageFlagBits.VK_SHADER_STAGE_VERTEX_BIT | VkShaderStageFlagBits.VK_SHADER_STAGE_FRAGMENT_BIT, 0, RasterPush.sizeof, &push);
 		cmdBuffer.bindDescriptorSets(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS, rasterLayout, 0, array(rasterSet), []);
-		foreach (i; 0 .. opaqueList.count) {
-			drawMesh(opaqueList.items[i]);
-		}
+		foreach (h; f.opaque.slice()) drawMesh(find(h));
 		drawMesh(playerMesh);
+		drawMesh(heldMesh);
+		endPass(GpuPass.opaque);
+		beginPass(GpuPass.water);
 		cmdBuffer.bindPipeline(waterAbsorbPipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
-		foreach (i; 0 .. waterList.count) {
-			drawMesh(waterList.items[i]);
-		}
+		foreach (h; f.water.slice()) drawMesh(find(h));
 		cmdBuffer.bindPipeline(waterPipeline, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
-		foreach (i; 0 .. waterList.count) {
-			drawMesh(waterList.items[i]);
-		}
+		foreach (h; f.water.slice()) drawMesh(find(h));
 		cmdBuffer.endRenderPass();
+		endPass(GpuPass.water);
 		// the anti aliasing pass reads the attachments
 		cmdBuffer.pipelineBarrier(
 			VkPipelineStageFlagBits.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VkPipelineStageFlagBits.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -1217,9 +1394,11 @@ struct Renderer {
 		if (m is null || m.vertexCount == 0) return;
 		cmdBuffer.bindVertexBuffers(0, array(m.vertexBuffer.buffer), array(cast(ulong) 0));
 		cmdBuffer.draw(m.vertexCount, 1, 0, 0);
+		draws++;
+		triangles += m.vertexCount / 3;
 	}
 
-	private void recordPathTracing(uint imageIndex) {
+	private void recordPathTracing(ref Frame f) {
 		// instances: all meshes of the draw list and the players
 		uint count = 0;
 		auto instances = cast(VkAccelerationStructureInstanceKHR*) malloc(maxInstances * VkAccelerationStructureInstanceKHR.sizeof);
@@ -1228,9 +1407,10 @@ struct Renderer {
 			free(instances);
 			free(addresses);
 		}
-		// mask 1: solid, mask 2: water (only seen by the camera rays)
+		// mask 1: solid, 2: water, 4: in the hand of the player (both are only seen by the camera rays)
 		void addInstance(GpuMesh* m, uint mask) {
-			if (count >= maxInstances) return;
+			if (m is null || m.vertexCount == 0 || count >= maxInstances) return;
+			triangles += m.vertexCount / 3;
 			ensureBlas(m);
 			VkAccelerationStructureInstanceKHR instance;
 			memset(&instance, 0, instance.sizeof);
@@ -1245,24 +1425,20 @@ struct Renderer {
 			addresses[count] = m.vertexBuffer.getDeviceAddress();
 			count++;
 		}
-		foreach (i; 0 .. opaqueList.count) {
-			addInstance(opaqueList.items[i], 1);
-		}
-		foreach (i; 0 .. waterList.count) {
-			addInstance(waterList.items[i], 2);
-		}
-		bool playersVisible = playerMesh.vertexCount > 0;
-		if (playersVisible) addInstance(playerMesh, 1);
+		foreach (h; f.opaque.slice()) addInstance(find(h), 1);
+		foreach (h; f.water.slice()) addInstance(find(h), 2);
+		addInstance(playerMesh, 1);
+		addInstance(heldMesh, 4);
 		writeBuffer(instanceBuffer, instances, count * VkAccelerationStructureInstanceKHR.sizeof);
 		writeBuffer(meshTable, addresses, count * ulong.sizeof);
 
 		// new meshes
+		beginPass(GpuPass.acceleration);
 		foreach (i; 0 .. pendingCount) {
 			if (pending[i] !is null) buildBlas(pending[i]);
 		}
-		if (playersVisible) {
-			buildBlas(playerMesh);
-		}
+		if (playerMesh.vertexCount > 0) buildBlas(playerMesh);
+		if (heldMesh.vertexCount > 0) buildBlas(heldMesh);
 		cmdBuffer.pipelineBarrier(
 			VkPipelineStageFlagBits.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
 			VkPipelineStageFlagBits.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
@@ -1278,7 +1454,10 @@ struct Renderer {
 			array(memoryBarrier(VkAccessFlagBits.VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR, VkAccessFlagBits.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR)),
 			[], []
 		);
+		endPass(GpuPass.acceleration);
 
+		enum sampled = VkDescriptorType.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		enum readOnly = VkImageLayout.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		VkWriteDescriptorSetAccelerationStructureKHR asInfo = writeAccelerationStructure(tlas.tlas);
 		enum image = VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
 		enum general = VkImageLayout.VK_IMAGE_LAYOUT_GENERAL;
@@ -1299,6 +1478,8 @@ struct Renderer {
 			WriteDescriptorSet(8, 0, 1, image, noSampler, targets[Target.sceneColor].view, general),
 			WriteDescriptorSet(9, VkDescriptorType.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frameBuffer.buffer),
 			WriteDescriptorSet(10, 0, 1, image, noSampler, targets[Target.sceneDepth].view, general),
+			WriteDescriptorSet(11, 0, 1, sampled, textureSampler.sampler, textures[settings.textures][0].view, readOnly),
+			WriteDescriptorSet(12, 0, 1, sampled, textureSampler.sampler, textures[settings.textures][1].view, readOnly),
 		));
 
 		cmdBuffer.bindDescriptorSets(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE, rtLayout, 0, array(rtSet), []);
@@ -1317,13 +1498,18 @@ struct Renderer {
 				0, array(memoryBarrier(VkAccessFlagBits.VK_ACCESS_SHADER_WRITE_BIT, VkAccessFlagBits.VK_ACCESS_SHADER_READ_BIT | VkAccessFlagBits.VK_ACCESS_SHADER_WRITE_BIT)), [], []
 			);
 		}
-		pass(0, 0); // path tracing
-		pass(1, 0); // temporal accumulation
-		foreach (i; 0 .. atrousIterations) {
-			pass(2, i); // spatial filter
-		}
-		pass(3, atrousIterations & 1); // composite, the final filtered image is at this index
-
+		beginPass(GpuPass.pathtrace);
+		pass(0, 0);
+		endPass(GpuPass.pathtrace);
+		beginPass(GpuPass.temporal);
+		pass(1, 0); // accumulates the frames
+		endPass(GpuPass.temporal);
+		beginPass(GpuPass.filter);
+		foreach (i; 0 .. atrousIterations) pass(2, i);
+		endPass(GpuPass.filter);
+		beginPass(GpuPass.composite);
+		pass(3, atrousIterations & 1); // the final filtered image is at this index
+		endPass(GpuPass.composite);
 	}
 }
 

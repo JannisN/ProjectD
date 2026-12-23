@@ -1,6 +1,6 @@
 # The network protocol
 
-Version **10** (`protocolVersion` in `protocol.d`). Client and server must have the same version.
+Version **11** (`protocolVersion` in `protocol.d`). Client and server must have the same version.
 
 The server decides everything about the world. A client sends what the player *wants* to do, and draws what the server says. The only thing
 that the server takes from the client almost unchecked is the position of its player.
@@ -74,13 +74,15 @@ A connection that has not said hello after 10 seconds is closed. There are at mo
 | 7 | hitEntity | u32 id | |
 | 8 | interactEntity | u32 id | sit down in a minecart, 0: get out |
 | 9 | steer | f32 forward | $-1..1$, the rider pushes |
-| 10 | selectSlot | u8 | which slot of the hotbar is in the hand, 0 to 8 |
+| 10 | selectSlot | u8 slot, u8 item | which slot of the hotbar is in the hand, 0 to 8. The item only counts in the creative mode, where the server does not know the hotbar |
 | 11 | useItem | u8 item, i32 x, y, z | eat, or put a minecart onto a rail |
 | 12 | startBreak | i32 x, y, z | survival mode: begin to break this block |
 | 13 | moveSlot | u8 from, u8 to, u8 one | 1: only a single piece |
 | 14 | craft | u8 recipe | index into `recipes` in `items.d` |
 | 15 | dropItem | u8 slot, u8 all | |
 | 16 | respawn | | after dying |
+| 17 | shoot | u8 item, u8 aimed, f32 x, y, z | one shot in this direction (length 1). aimed 1: through the sights, scatters less |
+| 18 | reload | | the gun in the hand |
 
 ## 4. Messages from the server
 
@@ -106,6 +108,8 @@ A connection that has not said hello after 10 seconds is closed. There are at mo
 | 49 | inventory | 36 times u8 item, count, wear | the first 9 are the hotbar |
 | 50 | knock | f32 dx, dy, dz | speed to add to the player |
 | 51 | entityHurt | u32 id | is drawn red for a moment |
+| 52 | shot | u32 player, u8 item, u8 $n$, $n$ times (f32 x, y, z, u8 hit) | where the bullets ended. hit: 0 nothing, 1 block, 2 body, 3 head |
+| 53 | held | u32 player, u8 item | what another player has in the hand, 0: nothing |
 
 Numbers of blocks are positions in `Block` (`world.d`), numbers from 200 on are other items (`items.d`). Both are also stored in files, so
 new ones go at the end.
@@ -193,6 +197,15 @@ t = \frac{H}{v}\cdot\begin{cases}1.5 & \text{the item in the hand can harvest it
 $$
 
 The server measures from the arrival of startBreak and accepts after $0.8\,t-0.1$ s, as the two messages may take a different time on their way.
+
+**Shooting.** The client only says that it fires and in which direction. The server
+- refuses shots that come faster than the gun can fire. With the interval $\Delta$ of the gun and the time $t_n$ from which it is ready, a shot at $t$ is accepted if
+  $t+0.15\ \text{s}\ge t_n$, and then $t_n\leftarrow\max(t_n,t)+\Delta$. The tolerance is for messages that arrive unevenly; on average nobody is faster
+- in the survival mode checks that the gun is in the hand, has bullets and is not being reloaded
+- scatters the bullets itself, follows a ray for each through blocks, creatures and players (up to 100 blocks) and calculates the damage
+
+Every client receives the end points and draws the traces. The marker for hits of the shooter also waits for this answer. Targets are where the server knows them, there is no
+compensation for the delay: with a slow connection one has to aim ahead of what moves.
 
 **Falling.** The server finds the height $\Delta y$ of a fall from the positions. More than 3.2 blocks take
 $\lfloor\Delta y-3.2+1\rfloor$ of 20 health points. A changed client that does not send the way down could avoid this.

@@ -12,8 +12,8 @@ enum int maxHealth = 20, maxFood = 20;
 enum float maxAir = 10; // seconds
 private enum float safeFall = 3.2f; // blocks that do not hurt
 
-enum Cause : ubyte { fall, drowning, hunger, zombie, explosion, abyss }
-static immutable string[Cause.max + 1] causeTexts = [" fell from a high place", " drowned", " starved", " was killed by a zombie", " blew up", " fell out of the world"];
+enum Cause : ubyte { fall, drowning, hunger, zombie, explosion, abyss, shot }
+static immutable string[Cause.max + 1] causeTexts = [" fell from a high place", " drowned", " starved", " was killed by a zombie", " blew up", " fell out of the world", " was shot by "];
 
 struct Survivor {
 	GameMode mode;
@@ -21,6 +21,9 @@ struct Survivor {
 	bool dead;
 	Inventory inventory;
 	int selected; // slot of the hotbar in the hand
+	ubyte creativeItem; // in the hand in the creative mode, the client says so
+	double nextShot = 0; // when the gun is ready again
+	double loadedAt = 0; // when reloading is finished, 0: does not reload
 	bool inventoryChanged, statsChanged; // since the client was told
 	// the block that is being broken
 	bool breaking;
@@ -36,6 +39,11 @@ struct Survivor {
 	}
 	ubyte held() const {
 		return mode == GameMode.survival ? inventory.slots[selected].item : 0;
+	}
+
+	// also in the creative mode, for the others to see
+	ubyte shownItem() const {
+		return dead ? 0 : mode == GameMode.survival ? held() : creativeItem;
 	}
 
 	// a new life, the inventory stays as it is
@@ -65,6 +73,11 @@ struct Survivor {
 		health = 0;
 		dead = true;
 		return true;
+	}
+
+	// a bullet: unlike other hits many of them can follow quickly. Nobody is shot right after a new start
+	bool shoot(float amount) {
+		return safeTimer <= 0.5f && damage(amount, false);
 	}
 
 	// the client says where it is. Returns the damage from falling

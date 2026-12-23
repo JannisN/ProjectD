@@ -43,9 +43,10 @@ struct AllocatorList {
 	// aufteilen in zwei funktionen: zuerst bei allen AllocatorLists prüfen ob am schluss noch platz ist, sonst auf lücken überprüfen, wegen performance
 	// vlt auch die gelöschten entries als geordnete(nach grösse) liste abspeichern um schnell einen platz zu finden,
 	// macht dann keinen sinn mehr: // die indices sollten ersetzt werden durch pointer zu den entries für performance
+	// (the sizes are unsigned: nothing may be subtracted here, the aligned offset can be behind the end of a gap)
 	bool tryAllocate(VkDeviceSize requiredSize, VkDeviceSize alignment) {
 		if (entries.last != null) {
-			if (size - getCorrectOffset(entries.last.t.offset + entries.last.t.length, alignment) >= requiredSize) {
+			if (getCorrectOffset(entries.last.t.offset + entries.last.t.length, alignment) + requiredSize <= size) {
 				entries.add(AllocatorListEntry(getCorrectOffset(entries.last.t.offset + entries.last.t.length, alignment), requiredSize));
 				return true;
 			}
@@ -57,7 +58,7 @@ struct AllocatorList {
 			for (auto e = entries.iterate(); !e.empty; e.popFront) {
 				i++;
 				if (e.current != entries.last) {
-					if (e.current.next.t.offset - getCorrectOffset(e.current.t.offset + e.current.t.length, alignment) >= requiredSize) {
+					if (getCorrectOffset(e.current.t.offset + e.current.t.length, alignment) + requiredSize <= e.current.next.t.offset) {
 						entries.insert(i, AllocatorListEntry(getCorrectOffset(e.current.t.offset + e.current.t.length, alignment), requiredSize));
 						return true;
 					}
@@ -75,7 +76,7 @@ struct AllocatorList {
 	}
 	bool tryAllocate(VkDeviceSize requiredSize, VkDeviceSize alignment, ref AllocatedMemory allocatedMemory) {
 		if (entries.last != null) {
-			if (size - getCorrectOffset(entries.last.t.offset + entries.last.t.length, alignment) >= requiredSize) {
+			if (getCorrectOffset(entries.last.t.offset + entries.last.t.length, alignment) + requiredSize <= size) {
 				entries.add(AllocatorListEntry(getCorrectOffset(entries.last.t.offset + entries.last.t.length, alignment), requiredSize));
 				allocatedMemory.allocatorList = &this;
 				allocatedMemory.allocation = entries.last;
@@ -91,7 +92,7 @@ struct AllocatorList {
 			for (auto e = entries.iterate(); !e.empty; e.popFront) {
 				i++;
 				if (e.current != entries.last) {
-					if (e.current.next.t.offset - getCorrectOffset(e.current.t.offset + e.current.t.length, alignment) >= requiredSize) {
+					if (getCorrectOffset(e.current.t.offset + e.current.t.length, alignment) + requiredSize <= e.current.next.t.offset) {
 						//entries.insert(i, AllocatorListEntry(e.current.t.offset + e.current.t.length, requiredSize));
 						entries.insertAfter(e.current, AllocatorListEntry(getCorrectOffset(e.current.t.offset + e.current.t.length, alignment), requiredSize));
 						allocatedMemory.allocatorList = &this;

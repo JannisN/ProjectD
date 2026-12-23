@@ -3,3 +3,5 @@ bin/
 *.mcw
 *.mcw.state
 *.mcw.state.new
+# measurements of the client (/perf)
+perf.csv

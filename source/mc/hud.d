@@ -10,6 +10,9 @@ import mc.world;
 import mc.chat;
 import mc.models;
 import mc.items;
+import mc.perf;
+import mc.guns;
+import mc.gunplay;
 public import mc.items : hotbarSlots;
 import core.stdc.stdio : snprintf;
 import core.stdc.string : strlen;
@@ -44,6 +47,8 @@ struct HudState {
 	ChatLog* chat;
 	ChatInput* input;
 	double time; // same clock as the times of the chat lines
+	const(GunPlay)* guns;
+	const(Perf)* perf; // null: not shown
 	const(HudVertex)[] marker; // of the block that is aimed at, see selection.d
 }
 
@@ -233,12 +238,15 @@ struct Hud {
 
 		// crosshair
 		float cx = cast(int) (w * 0.5f), cy = cast(int) (h * 0.5f);
-		if (!s.inventoryOpen && !dead) {
+		if (!s.inventoryOpen && !dead && (s.guns is null || s.guns.aim < 0.5f)) {
 			rect(cx - 6 * p - 1, cy - p * 0.5f - 1, 12 * p + 2, p + 2, 0, 0, 0, 0.5f);
 			rect(cx - p * 0.5f - 1, cy - 6 * p - 1, p + 2, 12 * p + 2, 0, 0, 0, 0.5f);
 			rect(cx - 6 * p, cy - p * 0.5f, 12 * p, p, 1, 1, 1, 1);
 			rect(cx - p * 0.5f, cy - 6 * p, p, 12 * p, 1, 1, 1, 1);
 		}
+
+		ubyte inHand = s.hotbarIndex < s.hotbar.length ? s.hotbar[s.hotbarIndex].item : 0;
+		if (!s.inventoryOpen && !dead && isGun(inHand)) drawGun(font, s, ui, cx, cy);
 
 		char[128] text_;
 
@@ -251,6 +259,7 @@ struct Hud {
 		label(font, text_[0 .. strlen(text_.ptr)], 6 * p, 6 * p, p);
 		if (s.flying) label(font, "flying", 6 * p, 22 * p, p);
 
+		if (s.perf !is null) drawPerf(font, *s.perf, w, p);
 		if (s.inventoryOpen) rect(0, 0, w, h, 0, 0, 0, 0.45f);
 
 		// hotbar
@@ -267,7 +276,7 @@ struct Hud {
 			float small = p < 2 ? 1 : cast(int) (p * 0.5f);
 			label(font, digit[0 .. 1], x + 2 * p, top + p, small);
 		}
-		const(char)[] held = s.hotbarIndex < s.hotbar.length ? itemName(s.hotbar[s.hotbarIndex].item) : "";
+		const(char)[] held = s.hotbarIndex < s.hotbar.length && s.hotbar[s.hotbarIndex].item != 0 ? itemName(s.hotbar[s.hotbarIndex].item) : "";
 		float above = top - 18 * p; // where the text above the hotbar goes
 		if (s.survival) {
 			drawHealth(s, left, top - 13 * p, hotbarSlots * ui.slot, p);
@@ -290,6 +299,145 @@ struct Hud {
 			centered(font, "press space or click to start again, your things lie where you died", w, cast(int) (h * 0.35f) + 34 * p, p);
 		} else if (s.paused && !s.inventoryOpen) {
 			centered(font, "click to resume, escape to quit", w, cy + 16 * p, p);
+		}
+	}
+
+	// bullets, reloading and the marker for hits
+	private void drawGun(ref AsciiBitfont font, ref const HudState s, ref const UiLayout ui, float cx, float cy) {
+		if (s.guns is null) return;
+		float p = ui.p;
+		Stack gun = s.hotbar[s.hotbarIndex];
+		if (s.guns.hitTime > 0) {
+			float a = s.guns.hitTime / 0.22f;
+			bool head = s.guns.headShot;
+			foreach (i; 4 .. 9) {
+				foreach (corner; 0 .. 4) {
+					float x = cx + (corner & 1 ? i : -i) * p, y = cy + (corner & 2 ? i : -i) * p;
+					rect(x - p * 0.5f, y - p * 0.5f, p, p, 1, head ? 0.45f : 1, head ? 0.1f : 1, a);
+				}
+			}
+		}
+		if (s.guns.reloading > 0) {
+			float done = 1 - s.guns.reloading / gunType(gun.item).reload;
+			rect(cx - 25 * p - 1, cy + 14 * p - 1, 50 * p + 2, 3 * p + 2, 0, 0, 0, 0.6f);
+			rect(cx - 25 * p, cy + 14 * p, 50 * p * done, 3 * p, 1, 1, 1, 0.95f);
+		} else if (s.survival && loaded(gun) == 0 && s.inventory.countOf(Item.bullets) == 0) {
+			centered(font, "no bullets", s.width, cy + 12 * p, p);
+		} else if (s.survival && loaded(gun) == 0) {
+			centered(font, "R to reload", s.width, cy + 12 * p, p);
+		}
+		// to the right of the hotbar, above it if there is no room
+		char[32] text_ = 0;
+		int n = s.survival ? snprintf(text_.ptr, text_.length, "%d / %d", loaded(gun), s.inventory.countOf(Item.bullets))
+			: snprintf(text_.ptr, text_.length, "unlimited");
+		float width = textWidth(font, text_[0 .. n], p), x = ui.barLeft + hotbarSlots * ui.slot + 8 * p, y = ui.barTop + 6 * p;
+		if (x + width + 4 * p > s.width) {
+			x = s.width - width - 6 * p;
+			y = ui.barTop - 40 * p;
+		}
+		label(font, text_[0 .. n], x, y, p);
+	}
+
+	// where the time goes: averages and maxima of the last frames
+	private void drawPerf(ref AsciiBitfont font, ref const Perf perf, float width, float p) {
+		if (perf.count == 0) return;
+		p = p < 2 ? 1 : cast(int) (p * 0.5f + 0.5f);
+		enum float columns = 322, row = 14;
+		float left = width - (columns + 6) * p, top = 6 * p, y = top;
+		size_t background = count;
+		rect(0, 0, 0, 0, 0.02f, 0.02f, 0.04f, 0.82f); // gets its size at the end
+		char[96] line = 0;
+		ref const(FramePerf) last() { return perf.back(0); }
+
+		void write(const(char)[] s, float x, float r, float g, float b) {
+			text(font, s, left + x * p, y, p, r, g, b, 1);
+		}
+		// ends at x
+		void number(float value, float x) {
+			char[16] digits = 0;
+			int n = snprintf(digits.ptr, digits.length, value < 99.95f ? "%.2f".ptr : "%.0f".ptr, value);
+			write(digits[0 .. n], x - textWidth(font, digits[0 .. n], 1), 1, 1, 1);
+		}
+		float peak, total = perf.average((ref const FramePerf f) => f.total, peak);
+		float scale = total > 0.01f ? total : 0.01f; // a full bar is the whole frame
+		void part(const(char)[] name, float value, float largest, float r, float g, float b) {
+			write(name, 6, 0.8f, 0.8f, 0.82f);
+			number(value, 178);
+			number(largest, 226);
+			float share = value / scale;
+			rect(left + 234 * p, y + 4 * p, 82 * p, 6 * p, 1, 1, 1, 0.08f);
+			rect(left + 234 * p, y + 4 * p, 82 * p * (share > 1 ? 1 : share), 6 * p, r, g, b, 1);
+			y += row * p;
+		}
+		void heading(const(char)[] name) {
+			y += 4 * p;
+			write(name, 3, 1, 0.85f, 0.45f);
+			y += row * p;
+		}
+
+		int n = snprintf(line.ptr, line.length, "%.0f fps, %.1f ms (max %.1f)", 1000 / scale, total, peak);
+		write(line[0 .. n], 3, 1, 1, 1);
+		y += row * p;
+		n = snprintf(line.ptr, line.length, "%s, %u x %u", last.pathTracing ? "path tracer".ptr : "rasterizer".ptr, last.width, last.height);
+		write(line[0 .. n], 3, 0.8f, 0.8f, 0.82f);
+		y += row * p;
+		write(perf.verdict, 3, 0.55f, 0.9f, 0.55f);
+		y += (row + 2) * p;
+
+		// the last frames, the line is at 60 fps (or at the average if that is slower)
+		enum float graph = 34;
+		float full = 2 * (total > 1000 / 60.0f ? total : 1000 / 60.0f);
+		foreach (i; 0 .. perf.count) {
+			float whole = perf.back(i).total / full, gpu = perf.back(i).gpuTotal / full;
+			if (whole > 1) whole = 1;
+			if (gpu > whole) gpu = whole;
+			float x = left + (3 + (perfWindow - 1 - i) * 2.64f) * p;
+			rect(x, y + graph * (1 - whole) * p, 2.64f * p, graph * (whole - gpu) * p, 0.45f, 0.65f, 0.95f, 1);
+			rect(x, y + graph * (1 - gpu) * p, 2.64f * p, graph * gpu * p, 0.95f, 0.55f, 0.25f, 1);
+		}
+		rect(left + 3 * p, y + graph * 0.5f * p, (columns - 6) * p, p, 1, 1, 1, 0.5f);
+		y += graph * p;
+
+		heading("gpu (ms)");
+		y -= row * p;
+		write("average", 178 - textWidth(font, "average", 1), 0.6f, 0.6f, 0.62f);
+		write("max", 226 - textWidth(font, "max", 1), 0.6f, 0.6f, 0.62f);
+		y += row * p;
+		if (!last.gpuMeasured) {
+			write("this device cannot measure it", 6, 0.8f, 0.8f, 0.82f);
+			y += row * p;
+		} else {
+			foreach (i; 0 .. cast(int) GpuPass.count) {
+				float most, value = perf.average((ref const FramePerf f) => f.gpu[i], most);
+				if (most > 0) part(gpuNames[i], value, most, 0.95f, 0.55f, 0.25f);
+			}
+			float most, value = perf.average((ref const FramePerf f) => f.gpuTotal, most);
+			part("together", value, most, 0.95f, 0.55f, 0.25f);
+		}
+		foreach (i; 0 .. cast(int) CpuPart.count) {
+			if (i == 0) heading("cpu, game thread (ms)");
+			if (i == gameParts) heading("cpu, render thread (ms)");
+			float most, value = perf.average((ref const FramePerf f) => f.cpu[i], most);
+			// waiting is not work
+			bool waits = i == CpuPart.image || i == CpuPart.scenewait || i == CpuPart.gpu;
+			part(cpuNames[i], value, most, waits ? 0.40f : 0.45f, waits ? 0.42f : 0.65f, waits ? 0.48f : 0.95f);
+		}
+		y += 4 * p;
+		n = snprintf(line.ptr, line.length, "%u draws, %u thousand triangles", last.draws, last.triangles / 1000);
+		write(line[0 .. n], 3, 0.8f, 0.8f, 0.82f);
+		y += row * p;
+		n = snprintf(line.ptr, line.length, "%u meshes, %.0f MB", last.meshes, last.meshMegabytes);
+		write(line[0 .. n], 3, 0.8f, 0.8f, 0.82f);
+		y += row * p;
+		if (perf.recording) {
+			n = snprintf(line.ptr, line.length, "recording, %u frames", perf.recorded);
+			write(line[0 .. n], 3, 1, 0.4f, 0.4f);
+			y += row * p;
+		}
+		static immutable int[6] cornerX = [0, 1, 1, 0, 1, 0], cornerY = [0, 0, 1, 0, 1, 1];
+		foreach (i; 0 .. 6) {
+			vertices[background + i].x = left + cornerX[i] * columns * p;
+			vertices[background + i].y = top - 3 * p + cornerY[i] * (y - top + 5 * p);
 		}
 	}
 
@@ -436,8 +584,8 @@ struct Hud {
 		if (!isItem(stack.item)) return;
 		icon(stack.item, x + 3 * p, y + 3 * p, size - 6 * p);
 		if (stack.wear > 0) {
-			// how much of the tool is left
-			float left = 1 - stack.wear / cast(float) durability(stack.item);
+			// how much of the tool or of the magazine is left
+			float left = isGun(stack.item) ? loaded(stack) / cast(float) gunType(stack.item).magazine : 1 - stack.wear / cast(float) durability(stack.item);
 			rect(x + 3 * p, y + size - 4 * p, size - 6 * p, 2 * p, 0, 0, 0, 0.8f);
 			rect(x + 3 * p, y + size - 4 * p, (size - 6 * p) * left, p, 1 - left, 0.3f + 0.6f * left, 0.1f, 1);
 		}

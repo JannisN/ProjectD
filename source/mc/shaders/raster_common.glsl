@@ -17,7 +17,7 @@ layout(push_constant) uniform PushConstants {
 	mat4 viewProj;
 	vec4 camPos; // w: time in seconds
 	vec4 sun; // w: distance at which the fog is complete
-	uvec4 settings; // x: set of textures, see detail.glsl
+	vec4 settings; // x: blocks that a texture covers, see detail.glsl
 } pc;
 
 layout(set = 0, binding = 0) uniform ShadowParams {
@@ -26,8 +26,10 @@ layout(set = 0, binding = 0) uniform ShadowParams {
 layout(set = 0, binding = 1) uniform sampler2D shadowMap;
 
 layout(location = 0) out vec4 outColor;
-layout(location = 1) out float outDepth; // distance along the view direction, for the anti aliasing pass
+// distance along the view direction for the anti aliasing pass, negative: moves with the camera
+layout(location = 1) out float outDepth;
 
+#define TEXTURE_BINDING 2
 #include "detail.glsl"
 
 #include "sky.glsl"

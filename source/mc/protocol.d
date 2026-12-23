@@ -9,7 +9,7 @@ import mc.world;
 import core.stdc.string : memmove, memcpy;
 
 enum ushort defaultPort = 25565;
-enum uint protocolVersion = 10;
+enum uint protocolVersion = 11;
 enum float dayLength = 1200.0f; // seconds of a full day (20 minutes)
 // how far a player sees, in chunks (radius). Every client chooses its own
 enum int defaultViewDistance = 6;
@@ -25,6 +25,9 @@ enum GameMode : ubyte { creative, survival }
 // eyes of a rider relative to those of somebody who stands where the minecart is
 enum float riderOffset = -0.35f;
 
+// what stopped a bullet
+enum ShotHit : ubyte { nothing, block, body_, head }
+
 // (described in documentation/protocol.md)
 enum MsgType : ubyte {
 	// client -> server
@@ -37,13 +40,15 @@ enum MsgType : ubyte {
 	hitEntity = 7, // u32 id (left click on an entity)
 	interactEntity = 8, // u32 id: sit down in a minecart, 0: get out
 	steer = 9, // f32 forward, -1 .. 1: the rider pushes the minecart
-	selectSlot = 10, // u8 slot of the hotbar that is in the hand
+	selectSlot = 10, // u8 slot of the hotbar that is in the hand, u8 item in it
 	useItem = 11, // u8 item, i32 x, y, z: eat it, or put a minecart onto the rail there
 	startBreak = 12, // i32 x, y, z: survival mode, setBlock with air follows when enough time has passed
 	moveSlot = 13, // u8 from, u8 to, u8 1 = only one piece
 	craft = 14, // u8 index into recipes (items.d)
 	dropItem = 15, // u8 slot, u8 1 = the whole stack
 	respawn = 16, // (empty) after dying
+	shoot = 17, // u8 item, u8 1 = aimed, f32 x, y, z: direction
+	reload = 18, // (empty) the gun in the hand
 
 	// server -> client
 	welcome = 32, // u32 playerId, u32 seed, f32 x, y, z (spawn), f32 time of day
@@ -66,6 +71,8 @@ enum MsgType : ubyte {
 	inventory = 49, // 36 times u8 item, u8 count, u8 wear
 	knock = 50, // f32 dx, dy, dz: speed that is added to the player
 	entityHurt = 51, // u32 id
+	shot = 52, // u32 player, u8 item, u8 n, n times f32 x, y, z (where the bullet ended), u8 ShotHit
+	held = 53, // u32 player, u8 item in the hand (0: nothing)
 }
 
 // growable byte buffer

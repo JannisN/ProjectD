@@ -9,7 +9,7 @@
 //  composite: multiplies the albedo back in and tone maps (the temporal anti aliasing pass taa.comp follows)
 
 layout(set = 0, binding = 2, rgba32f) uniform image2D gbuf[2]; // normal.xyz, distance (< 0: sky)
-layout(set = 0, binding = 3, rgba8) uniform image2D albedoImage;
+layout(set = 0, binding = 3, rgba8) uniform image2D albedoImage; // a: 0 = moves with the camera (what the player holds)
 layout(set = 0, binding = 4, rgba32f) uniform image2D noisyImage; // demodulated light of this frame
 layout(set = 0, binding = 5, rgba32f) uniform image2D history[2]; // filtered light, history length
 layout(set = 0, binding = 6, rgba32f) uniform image2D moments[2]; // first and second moment of the luminance

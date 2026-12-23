@@ -55,6 +55,24 @@ struct Particles {
 		}
 	}
 
+	// where a bullet hits a block. away: back to where it came from
+	void impact(Vec3 at, Vec3 away, ubyte block) {
+		if (block == Block.air || block >= Block.count) return;
+		foreach (i; 0 .. 5) {
+			Particle p;
+			Vec3 d = Vec3(random() - 0.5f, random() - 0.5f, random() - 0.5f);
+			p.pos = add3(at, mul(away, 0.05f));
+			p.velocity = add3(mul(away, 1.5f + 2 * random()), Vec3(d.x * 3, d.y * 3 + 1, d.z * 3));
+			float shade = 0.7f + 0.3f * random();
+			p.color = [blockColors[block][0] * shade, blockColors[block][1] * shade, blockColors[block][2] * shade];
+			p.material = materialOf(block);
+			if (p.material == Material.grass) p.material = Material.plain;
+			p.size = 0.03f + 0.04f * random();
+			p.life = 0.25f + 0.35f * random();
+			add(p);
+		}
+	}
+
 	// where a creature died
 	void puff(float x, float y, float z) {
 		foreach (i; 0 .. 20) {

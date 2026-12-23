@@ -81,8 +81,8 @@ A = A_0 + \beta_1 (A_1-A_0) + \beta_2 (A_2-A_0), \qquad n = \operatorname{normal
 $$
 
 The normal is turned towards the ray. Two markers are hidden in the vertices: a negative color means that the
-surface glows, a negative ambient occlusion value means water. Instance masks let water be seen by camera rays only
-(mask 3), all other rays use mask 1 and pass through it. That is why water casts no shadow and light reaches the ground
+surface glows, a negative ambient occlusion value means water. Instance masks let water (2) and the gun in the hand of the player (4)
+be seen by camera rays only (mask 7), all other rays use mask 1 and pass through them. That is why water casts no shadow and light reaches the ground
 below it.
 
 New rays start $0.003$ blocks above the surface, otherwise rounding errors would make them hit the surface that they come from.

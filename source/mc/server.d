@@ -44,6 +44,7 @@ struct ServerClient {
 	int streamedX, streamedZ;
 	Survivor survivor; // also has the game mode
 	uint riding; // id of the minecart, 0: none
+	ubyte shownItem; // what the others think is in the hand
 }
 
 struct Spot {
@@ -407,7 +408,7 @@ struct Server {
 				}
 			}
 		}
-		c.destroy();
+		destroy(*c); // (c.destroy() would only set the pointer to null)
 		free(c);
 	}
 
@@ -486,6 +487,8 @@ struct Server {
 					w.f32(oyaw);
 					w.f32(opitch);
 				});
+				ubyte oitem = o.shownItem;
+				if (oitem != 0) c.connection.send(MsgType.held, (ref Writer w) { w.u32(oid); w.u8(oitem); });
 			}
 			const(char)[] myName = c.name[];
 			broadcast(MsgType.playerJoin, (ref Writer w) { w.u32(id); w.str(myName); }, c);
@@ -733,6 +736,11 @@ struct Server {
 				w.f32(yaw);
 				w.f32(pitch);
 			}, c);
+			ubyte item = c.survivor.shownItem();
+			if (item != c.shownItem) {
+				c.shownItem = item;
+				broadcast(MsgType.held, (ref Writer w) { w.u32(id); w.u8(item); }, c);
+			}
 			if (!c.connection.closed) streamChunks(c);
 		}
 		foreach (i; 0 .. maxClients) {

@@ -12,7 +12,7 @@ ldc2 $FLAGS -Jmc/structures -i mc/server.d object.d -of=mc/bin/server
 ldc2 $FLAGS -i mc/bot.d object.d -of=mc/bin/bot
 if [ "$1" != "server" ]; then
 	# linux. On windows link glfw3.lib, vulkan-1.lib and stb; on macos use the glfw/stb archives and the vulkan loader (moltenvk)
-	ldc2 $FLAGS -J../views -Jmc/shaders -i mc/client.d object.d -of=mc/bin/client \
+	ldc2 $FLAGS -J../views -Jmc/shaders -Jmc/textures -i mc/client.d object.d -of=mc/bin/client \
 		-L../extern/glfw/build/src/libglfw3.a -L/usr/lib/libvulkan.so -L../extern/build/stb.a -L-lGL -L-lX11
 fi
 rm -f mc/bin/*.o

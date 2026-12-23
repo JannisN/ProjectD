@@ -52,9 +52,9 @@ Shadow rays and bounces all have the length limit 1000, although the world ends 
 
 - **Memory.** Nine images are `rgba32f`: $9\cdot16+4+8+4=160$ bytes per pixel, 332 MB at 1080p. In each filter iteration a pixel reads about 60 texels of 16 bytes; in 4 iterations
   that is around 8 GB of reads per frame at 1080p before caches.
-- **Entities.** All players, entities and particles are one mesh. It is rebuilt every frame *at full capacity*, padded with empty triangles, and also cleared and copied in full.
-- **Waiting.** The processor waits for the end of each frame (`fence.wait`) before it begins the next one. Both take turns instead of overlapping.
-- **Textures.** Every hit evaluates the procedural texture five times (color and normal), also where nobody sees the normal.
+- **Entities.** All players, entities and particles are one mesh that is rebuilt every frame. (It used to be rebuilt *at full capacity*, padded with empty triangles. This has been fixed.)
+- **Waiting.** The render thread waits for the end of each frame (`fence.wait`) before it records the next one. Both take turns instead of overlapping. (The game itself runs in another thread by now and goes on.)
+- **Textures.** They used to be calculated at every hit, five times each. By now they are images, so this is fixed.
 
 ### 1.4 The filters
 
@@ -108,7 +108,7 @@ denoise (motion vectors, history per pixel)  ->  composite  ->  anti aliasing
 
 ### 3.0 Measure first
 
-- **Time**: a `VkQueryPool` with timestamps around each pass, average over 60 frames, in the title bar.
+- **Time**: exists by now, F3 and `/perf` show the time of each pass, see [performance.md](performance.md).
 - **Quality**: a reference mode, camera still and `maxHistory` unlimited without filters, saved as an image after 4096 frames. The error of a normal frame against it:
 
 $$

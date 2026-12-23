@@ -1652,7 +1652,7 @@ struct LinkedList(T) {
 		return this;
 	}
 	ref LinkedList!T insert(uint index, lazy T t) {
-		assert(index < length);
+		assert(index <= length);
 		ListElement!T* current = first;
 		for (int i = 0; i < cast(int)index - 1; i++) {
 			current = current.next;
@@ -1699,6 +1699,7 @@ struct LinkedList(T) {
 		} else {
 			first = current.previous;
 		}
+		length++;
 		return this;
 	}
 	ref LinkedList!T insertAfter(ListElement!T* current, lazy T t) {
@@ -1721,6 +1722,7 @@ struct LinkedList(T) {
 		} else {
 			last = current.next;
 		}
+		length++;
 		return this;
 	}
 	@property LinkedListIterate!T iterate() {

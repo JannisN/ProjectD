@@ -460,6 +460,20 @@ struct Entities {
 		return m.health <= 0 ? HitResult.killed : HitResult.hurt;
 	}
 
+	// a bullet hit one, dx, dz: its direction. Things are not hurt by them. The caller removes it when it was killed
+	HitResult shoot(uint id, float dx, float dz, float damage) {
+		Mob* m = find(id);
+		if (m is null || !isCreature(m.kind) || m.health <= 0) return HitResult.missed;
+		m.health -= damage;
+		m.knockX += dx * damage * 0.4f;
+		m.knockZ += dz * damage * 0.4f;
+		m.panic = 4;
+		m.walking = true;
+		m.timer = 4;
+		m.targetYaw = atan2f(-dx, -dz);
+		return m.health <= 0 ? HitResult.killed : HitResult.hurt;
+	}
+
 	// an explosion throws them away and hurts them
 	void knock(float x, float y, float z) {
 		foreach (ref m; mobs[0 .. count]) {

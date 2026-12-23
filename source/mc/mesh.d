@@ -11,6 +11,8 @@ import mc.items;
 import mc.redstone : isRedstonePart;
 import mc.entity;
 import mc.light;
+import mc.guns : isGun;
+import mc.gun_models : meshCarriedGun;
 import mc.vmath;
 import core.stdc.string : memcpy;
 
@@ -577,8 +579,9 @@ private void place(ref VertexBuilder out_, size_t start, float x, float y, float
 }
 
 // a simple player model: legs, body, head
-// sky, glow: light where the player stands (0..15)
-void meshPlayer(ref VertexBuilder out_, float x, float y, float z, float yaw, uint id, int sky, int glow, bool sitting = false) {
+// sky, glow: light where the player stands (0..15). item: in the hand, only guns are shown
+void meshPlayer(ref VertexBuilder out_, float x, float y, float z, float yaw, uint id, int sky, int glow, bool sitting = false,
+		ubyte item = 0, float pitch = 0, bool flash = false) {
 	// build in local space (facing -z) and rotate around y
 	out_.material = Material.cloth;
 	float cr = 0.3f + 0.5f * ((id * 37) % 11) / 10.0f;
@@ -590,5 +593,6 @@ void meshPlayer(ref VertexBuilder out_, float x, float y, float z, float yaw, ui
 	pushBox(out_, Vec3(-0.25f, 0.75f, -0.15f), Vec3(0.25f, 1.35f, 0.15f), cr, cg, cb); // body
 	pushBox(out_, Vec3(-0.25f, 1.35f, -0.25f), Vec3(0.25f, 1.85f, 0.25f), 0.85f, 0.7f, 0.55f); // head
 	pushBox(out_, Vec3(-0.12f, 1.55f, -0.30f), Vec3(0.12f, 1.65f, -0.25f), 0.1f, 0.1f, 0.1f); // face marker
+	if (isGun(item)) meshCarriedGun(out_, item, pitch, flash);
 	place(out_, start, x, y, z, yaw, sky, glow);
 }

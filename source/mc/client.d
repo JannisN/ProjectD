@@ -8,10 +8,12 @@ module mc.client;
 // Controls: WASD move, mouse look, space jump (fly up), shift fly down, F toggle flying, left click break,
 //   right click place (or use a lever or door, with shift place against it), middle click pick block,
 //   1-9 / mouse wheel select in the hotbar, E inventory, enter chat, / command, V toggle anti aliasing,
-//   T textures, Q drop (survival mode), shift get out of a minecart, G render scale, R switch rasterizer / path tracer, escape release mouse (twice: quit)
+//   T textures, Q drop (survival mode), shift get out of a minecart, G render scale, R switch rasterizer / path tracer
+//   (survival mode with a gun: reload), F3 performance, escape release mouse (twice: quit).
+//   With a gun: left click shoots, right click aims. MC_PERF=file.csv writes the times of every frame
 //
 // Build (from source/, see mc/build.sh):
-//   ldc2 -defaultlib= -debuglib= -preview=in -J../views -Jmc/shaders -I. -i mc/client.d object.d ... (libs)
+//   ldc2 -defaultlib= -debuglib= -preview=in -J../views -Jmc/shaders -Jmc/textures -I. -i mc/client.d object.d ... (libs)
 
 import glfw3;
 import glfw_vulkan_window;
@@ -26,9 +28,12 @@ import mc.net;
 import mc.client_net;
 import mc.entity;
 import mc.particles;
+import mc.guns;
+import mc.gunplay;
 import mc.mesh;
 import mc.vmath;
-import mc.renderer;
+import mc.render_thread;
+import mc.perf;
 import mc.hud;
 import mc.light;
 import mc.chat;
@@ -101,16 +106,23 @@ struct App {
 	Events events;
 	GlfwVulkanWindow!Events window;
 	GameClient net;
-	Renderer renderer;
+	RenderThread render; // has to be destroyed before the window
+	RenderSettings settings;
+	bool rtSupported;
+	Perf perf;
+	float[gameParts] spent = 0; // milliseconds for the frame that is being made
+	float sinceFrame = 0;
 
 	Vec3 pos; // feet
 	float velocityY = 0;
 	float yaw = 0, pitch = 0;
 	bool onGround, flying, spawned;
-	ubyte[hotbarSlots] hotbar = [ // of the creative mode, itemsBlock.grass, Block.stone, Block.planks, Block.torch, Block.wireOff, Block.leverOff,
+	ubyte[hotbarSlots] hotbar = [ // of the creative mode, items
+		Block.grass, Block.stone, Block.planks, Block.torch, Block.wireOff, Block.leverOff,
 		Block.railNorthSouth, Block.poweredRailNorthSouth, Item.minecart];
 	int hotbarIndex = 2;
 	int sentSlot = -1; // what the server knows
+	ubyte sentItem;
 	int carried = -1; // slot of the inventory whose contents hang on the cursor
 	bool carryOne;
 	// survival mode: the block that is being broken
@@ -134,14 +146,16 @@ struct App {
 	float sendTimer = 0;
 	bool resetHistory;
 	float changeTimer = 0;
-	float frameDelta = 0.016f;
 	float titleTimer = 0;
 	uint frames;
 	VertexBuilder meshBuilder;
 	VertexBuilder waterBuilder;
 	LightEngine lightEngine;
 	VertexBuilder playerBuilder;
+	uint maxHistory = 64; // of the path tracer
+	VertexBuilder heldBuilder;
 	Particles particles;
+	GunPlay guns;
 	AsciiBitfont hudFont;
 	Hud hud;
 	ChatInput chatInput;
@@ -161,9 +175,16 @@ struct App {
 
 	void setTextures(uint which) {
 		static immutable string[3] names = ["textures: 8 x 8", "textures: 16 x 16", "textures: 128 x 128"];
-		renderer.textures = which;
+		settings.textures = which;
 		resetHistory = true;
 		note(names[which]);
+	}
+
+	float viewAngle() const {
+		return fieldOfView / guns.zoom;
+	}
+	Camera eyeCamera() const {
+		return makeCamera(Vec3(pos.x, pos.y + playerEye, pos.z), yaw, pitch, viewAngle);
 	}
 
 	bool pressed(int key) {
@@ -179,7 +200,7 @@ struct App {
 		auto name = envString("MC_NAME", "player");
 		renderDistance = clampViewDistance(envInt("MC_DISTANCE", defaultViewDistance));
 		int texels = envInt("MC_TEXTURES", 16);
-		renderer.textures = texels <= 8 ? 0 : texels <= 16 ? 1 : 2;
+		settings.textures = texels <= 8 ? 0 : texels <= 16 ? 1 : 2;
 		writeln("connecting to ", host, ":", port, " as ", name);
 		if (!net.connect(host, port, name)) {
 			writeln("could not connect to the server");
@@ -190,18 +211,42 @@ struct App {
 		window.initialize(events);
 		glfwSetWindowSize(window.window, 1280, 720);
 		glfwSetWindowTitle(window.window, "minecraft");
-		renderer.renderScale = envInt("MC_SCALE", 100) / 100.0f;
-		bool wantPathTracing = envString("MC_RENDERER", "raster") == "pathtrace";
-		if (!renderer.initialize(window, wantPathTracing)) return false;
-		if (wantPathTracing && !renderer.pathTracing) {
+		float scale = envInt("MC_SCALE", 100) / 100.0f;
+		settings.scale = scale < 0.25f ? 0.25f : scale > 1 ? 1 : scale;
+		settings.pathTracing = envString("MC_RENDERER", "raster") == "pathtrace";
+		if (!render.renderer.initialize(window)) return false;
+		rtSupported = render.renderer.rtSupported;
+		if (settings.pathTracing && !rtSupported) {
 			writeln("ray tracing is not supported by this device, using the rasterizer");
+			settings.pathTracing = false;
 		}
-		writeln(renderer.pathTracing ? "renderer: path tracing" : "renderer: rasterizer", renderer.rtSupported ? " (ray tracing available, press R to switch)" : "");
+		writeln(settings.pathTracing ? "renderer: path tracing" : "renderer: rasterizer", rtSupported ? " (ray tracing available, press R to switch)" : "");
+		auto measurements = envString("MC_PERF", "");
+		if (measurements.length > 0) recordPerf(measurements);
 		glfwSetCharCallback(window.window, &charCallback);
 		glfwSetKeyCallback(window.window, &keyCallback);
 		glfwSetScrollCallback(window.window, &scrollCallback);
 		grabMouse(true);
-		return true;
+		// from here on only the render thread uses the renderer
+		return render.start();
+	}
+
+	// writes the times of all frames into a file, null: stop
+	void recordPerf(const(char)[] path) {
+		char[300] text = 0;
+		if (path.length == 0) {
+			perf.stopRecording();
+			int n = snprintf(text.ptr, text.length, "%u frames written", perf.recorded);
+			note(text[0 .. n]);
+			return;
+		}
+		char[200] name = 0;
+		if (path.length >= name.length) return;
+		name[0 .. path.length] = path;
+		bool ok = perf.record(name.ptr);
+		int n = snprintf(text.ptr, text.length, ok ? "measuring every frame into %s, /perf again to stop".ptr : "cannot write %s".ptr, name.ptr);
+		note(text[0 .. n]);
+		if (!ok) writeln(text[0 .. n]);
 	}
 
 	void grabMouse(bool grab) {
@@ -212,12 +257,17 @@ struct App {
 
 	void run() {
 		Timer timer;
+		Stopwatch watch;
 		timer.update();
+		watch.start();
 		while (!events.closed && !window.shouldClose()) {
+			// Sleeps until the render thread has taken the last frame. It goes on without that after a moment, so
+			// that the game stays responsive while the gpu needs long for a frame
+			render.sleep(0.005);
+			watch.lap();
 			window.update();
 			float dt = cast(float) timer.update();
 			if (dt > 0.1f) dt = 0.1f;
-			frameDelta = dt;
 			net.uptime += dt;
 			net.update();
 			net.time += dt; // the server corrects this every few seconds
@@ -244,6 +294,7 @@ struct App {
 				knockBack(net.explosionX, net.explosionY, net.explosionZ);
 			}
 			net.animateEntities(dt);
+			spent[CpuPart.network] += watch.lap();
 			foreach (ref b; net.breaks[0 .. net.breakCount]) particles.burst(b.x, b.y, b.z, b.block);
 			net.breakCount = 0;
 			foreach (ref d; net.deaths[0 .. net.deathCount]) particles.puff(d.x, d.y, d.z);
@@ -254,6 +305,9 @@ struct App {
 			net.knockX = net.knockY = net.knockZ = 0;
 			if (survival) flying = false;
 			particles.update(net.world, dt);
+			guns.update(net, dead ? 0 : heldItem(), hotbarIndex, dt, pitch);
+			Camera eyes = eyeCamera();
+			guns.show(net, particles, eyes);
 			handleInput(dt);
 			if (spawned) {
 				updatePhysics(dt);
@@ -263,9 +317,14 @@ struct App {
 					net.sendPosition(pos.x, pos.y, pos.z, yaw, pitch);
 				}
 			}
+			spent[CpuPart.game] += watch.lap();
 			updateMeshes();
-			draw();
-			frames++;
+			spent[CpuPart.meshing] += watch.lap();
+			updateHistory(dt);
+			sinceFrame += dt;
+			// a frame that still waits is replaced when it is old
+			if (render.wantsFrame() || sinceFrame > 0.008f) draw(watch);
+			frames += render.fetch(perf);
 			updateTitle(dt);
 		}
 	}
@@ -329,7 +388,7 @@ struct App {
 			if (cmd.name == "scale") {
 				float percent;
 				if (cmd.count == 1 && parseNumber(cmd.args[0], percent) && percent >= 25 && percent <= 100) {
-					renderer.setScale(percent / 100);
+					settings.scale = percent / 100;
 					resetHistory = true;
 					note("render scale changed");
 				} else {
@@ -340,9 +399,9 @@ struct App {
 			if (cmd.name == "renderer") {
 				bool pathTracing = cmd.count == 1 && cmd.args[0] == "pathtrace";
 				if (cmd.count != 1 || (!pathTracing && cmd.args[0] != "raster")) note("usage: /renderer raster|pathtrace");
-				else if (pathTracing && !renderer.rtSupported) note("this device cannot ray trace");
+				else if (pathTracing && !rtSupported) note("this device cannot ray trace");
 				else {
-					renderer.pathTracing = pathTracing;
+					settings.pathTracing = pathTracing;
 					resetHistory = true;
 				}
 				return;
@@ -360,11 +419,16 @@ struct App {
 				}
 				return;
 			}
+			if (cmd.name == "perf") {
+				if (perf.recording) recordPerf(null);
+				else recordPerf(cmd.count > 0 ? cmd.args[0] : "perf.csv");
+				return;
+			}
 			if (cmd.name == "clear") {
 				net.chat.clear();
 				return;
 			}
-			if (cmd.name == "help") note("/fly  /aa  /scale <25-100>  /distance <2-16>  /textures <8|16|128>  /renderer raster|pathtrace  /clear");
+			if (cmd.name == "help") note("/fly  /aa  /scale <25-100>  /distance <2-16>  /textures <8|16|128>  /renderer raster|pathtrace  /perf [file]  /clear");
 		}
 		net.sendChat(line);
 	}
@@ -384,8 +448,8 @@ struct App {
 	}
 
 	void toggleAntiAliasing() {
-		renderer.taaEnabled = !renderer.taaEnabled;
-		note(renderer.taaEnabled ? "anti aliasing on" : "anti aliasing off");
+		settings.antiAliasing = !settings.antiAliasing;
+		note(settings.antiAliasing ? "anti aliasing on" : "anti aliasing off");
 	}
 
 	// opens and closes the block selection
@@ -564,6 +628,7 @@ struct App {
 	void handleInput(float dt) {
 		double wheel = scrollSteps;
 		scrollSteps = 0;
+		if (chatInput.open || inventoryOpen || !mouseGrabbed || dead) guns.aimTowards(false, dt);
 		if (handleChat()) return;
 		if (dead) {
 			if (inventoryOpen) showInventory(false);
@@ -597,8 +662,9 @@ struct App {
 		double mx, my;
 		glfwGetCursorPos(window.window, &mx, &my);
 		if (haveMouse) {
-			yaw -= cast(float) (mx - lastMouseX) * mouseSensitivity;
-			pitch -= cast(float) (my - lastMouseY) * mouseSensitivity;
+			float turn = mouseSensitivity / guns.zoom;
+			yaw -= cast(float) (mx - lastMouseX) * turn;
+			pitch -= cast(float) (my - lastMouseY) * turn;
 			if (pitch > 1.55f) pitch = 1.55f;
 			if (pitch < -1.55f) pitch = -1.55f;
 		}
@@ -606,28 +672,29 @@ struct App {
 		lastMouseY = my;
 		haveMouse = true;
 
+		if (pressed(GLFW_KEY_F3)) perf.visible = !perf.visible;
 		if (dead) return;
 		if (pressed(GLFW_KEY_F)) {
 			if (survival) note("no flying in the survival mode");
 			else flying = !flying;
 		}
-		if (pressed(GLFW_KEY_T)) setTextures((renderer.textures + 1) % 3);
+		if (pressed(GLFW_KEY_T)) setTextures((settings.textures + 1) % 3);
 		if (pressed(GLFW_KEY_Q) && survival) net.sendDropItem(hotbarIndex, window.getKey(GLFW_KEY_LEFT_CONTROL));
 		if (net.riding != 0 && pressed(GLFW_KEY_LEFT_SHIFT)) net.sendInteractEntity(0);
-		if (pressed(GLFW_KEY_R) && renderer.rtSupported) {
-			renderer.pathTracing = !renderer.pathTracing;
+		bool r = pressed(GLFW_KEY_R);
+		if (r && survival && isGun(heldItem())) {
+			guns.reload(net, hotbarIndex);
+		} else if (r && rtSupported) {
+			settings.pathTracing = !settings.pathTracing;
 			resetHistory = true;
-			writeln(renderer.pathTracing ? "renderer: path tracing" : "renderer: rasterizer");
+			writeln(settings.pathTracing ? "renderer: path tracing" : "renderer: rasterizer");
 		}
 		foreach (i; 0 .. hotbarSlots) {
 			if (pressed(GLFW_KEY_1 + i)) hotbarIndex = i;
 		}
 		// wheel down selects the next slot to the right
 		if (wheel != 0) hotbarIndex = (hotbarIndex + (wheel > 0 ? hotbarSlots - 1 : 1)) % hotbarSlots;
-		if (hotbarIndex != sentSlot) {
-			sentSlot = hotbarIndex;
-			net.sendSelectSlot(hotbarIndex);
-		}
+		tellSlot();
 		if (pressed(GLFW_KEY_E)) {
 			showInventory(true);
 			return;
@@ -635,10 +702,10 @@ struct App {
 		if (pressed(GLFW_KEY_V)) toggleAntiAliasing();
 		if (pressed(GLFW_KEY_G)) {
 			// resolution of the scene: 100%, 75%, 50%
-			float s = renderer.renderScale;
-			renderer.setScale(s > 0.9f ? 0.75f : (s > 0.6f ? 0.5f : 1.0f));
+			float s = settings.scale;
+			settings.scale = s > 0.9f ? 0.75f : (s > 0.6f ? 0.5f : 1.0f);
 			resetHistory = true;
-			writeln("render scale: ", cast(int) (renderer.renderScale * 100), "%");
+			writeln("render scale: ", cast(int) (settings.scale * 100), "%");
 		}
 
 		actionCooldown -= dt;
@@ -646,7 +713,10 @@ struct App {
 		bool right = glfwGetMouseButton(window.window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
 		bool middle = glfwGetMouseButton(window.window, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
 		if (waitForRelease) {
-			if (left || right) return;
+			if (left || right) {
+				guns.aimTowards(false, dt);
+				return;
+			}
 			waitForRelease = false;
 		}
 		if (spawned && middle) {
@@ -654,6 +724,11 @@ struct App {
 			RayHit hit = raycast(net.world, pos.x, pos.y + playerEye, pos.z, look.x, look.y, look.z, reach);
 			if (hit.hit) pickBlock(net.world.getBlock(hit.x, hit.y, hit.z));
 		}
+		if (isGun(heldItem())) {
+			if (spawned) handleGun(left, right, dt);
+			return;
+		}
+		guns.aimTowards(false, dt);
 		if (!left) breaking = false;
 		if (!breaking) breakProgress = 0;
 		if (!spawned || !(left || right)) return;
@@ -681,6 +756,40 @@ struct App {
 		} else if (actionCooldown <= 0) {
 			use(hit, entity, id, dir);
 		}
+	}
+
+	void tellSlot() {
+		// in the creative mode only the client knows what is in the hotbar
+		ubyte item = survival ? 0 : heldItem();
+		if (hotbarIndex == sentSlot && item == sentItem) return;
+		sentSlot = hotbarIndex;
+		sentItem = item;
+		net.sendSelectSlot(hotbarIndex, item);
+	}
+
+	// with a gun in the hand: left shoots, right aims, unless there is something to use in front of the player
+	void handleGun(bool left, bool right, float dt) {
+		Camera eyes = eyeCamera();
+		breaking = false;
+		breakProgress = 0;
+		if (right && guns.aim == 0 && actionCooldown <= 0) {
+			RayHit hit = raycast(net.world, eyes.pos.x, eyes.pos.y, eyes.pos.z, eyes.forward.x, eyes.forward.y, eyes.forward.z, reach);
+			uint id;
+			bool entity = entityHit(eyes.pos, eyes.forward, hit.hit ? hit.distance : reach, id);
+			RemoteEntity* e = entity ? net.findEntity(id) : null;
+			ubyte block = hit.hit && !entity ? net.world.getBlock(hit.x, hit.y, hit.z) : 0;
+			bool usable = (e !is null && e.kind == EntityKind.minecart && net.riding == 0) || isLever(block) || isDoor(block)
+				|| (survival && (block == Block.craftingTable || block == Block.furnace));
+			if (usable) {
+				use(hit, entity, id, eyes.forward);
+				waitForRelease = true; // it does not aim afterwards
+				return;
+			}
+		}
+		guns.aimTowards(right && !waitForRelease, dt);
+		// the server has to know where the shot starts
+		if (left) net.sendPosition(pos.x, pos.y, pos.z, yaw, pitch);
+		guns.trigger(net, left && !waitForRelease, survival, hotbarIndex, eyes.forward, dt);
 	}
 
 	// survival mode: it takes some time, the server checks that
@@ -869,9 +978,14 @@ struct App {
 		return net.world.getBlock(cast(int) floorf(x), cast(int) floorf(y), cast(int) floorf(z)) == Block.water;
 	}
 
+	// chunks remember the numbers of their meshes
+	static MeshHandle handleOf(const(void)* mesh) {
+		return cast(MeshHandle) cast(size_t) mesh;
+	}
+
 	void dropMeshes(Chunk* c) {
-		if (c.mesh !is null) renderer.destroyMesh(cast(GpuMesh*) c.mesh);
-		if (c.waterMesh !is null) renderer.destroyMesh(cast(GpuMesh*) c.waterMesh);
+		render.destroyMesh(handleOf(c.mesh));
+		render.destroyMesh(handleOf(c.waterMesh));
 		c.mesh = null;
 		c.waterMesh = null;
 	}
@@ -880,7 +994,7 @@ struct App {
 	void updateMeshes() {
 		int pcx = floorDiv(cast(int) floorf(pos.x), chunkSize);
 		int pcz = floorDiv(cast(int) floorf(pos.z), chunkSize);
-		int budget = 3;
+		int budget = render.backlog() > 24 ? 0 : 3; // (the render thread first has to upload the others)
 		foreach (c; net.world.table) {
 			if (c is null) continue;
 			int dx = c.cx - pcx, dz = c.cz - pcz;
@@ -896,44 +1010,55 @@ struct App {
 				budget--;
 				meshChunk(net.world, c, lightEngine, meshBuilder, waterBuilder);
 				dropMeshes(c);
-				c.mesh = renderer.createMesh(meshBuilder.slice());
-				c.waterMesh = renderer.createMesh(waterBuilder.slice());
+				c.mesh = cast(void*) cast(size_t) render.createMesh(meshBuilder.slice());
+				c.waterMesh = cast(void*) cast(size_t) render.createMesh(waterBuilder.slice());
 				c.meshDirty = false;
 				net.worldChanged = true;
 			}
 		}
 	}
 
-	void draw() {
+	// the path tracer averages frames, keep the history short where lighting changes quickly
+	void updateHistory(float dt) {
+		if (net.worldChanged) changeTimer = 0.4f;
+		net.worldChanged = false;
+		if (changeTimer > 0) changeTimer -= dt;
+		maxHistory = changeTimer > 0 ? 6 : net.players.length > 0 || net.entityCount > 0 || particles.count > 0 ? 16 : 64;
+	}
+
+	// describes what is visible and gives it to the render thread
+	void draw(ref Stopwatch watch) {
 		int pcx = floorDiv(cast(int) floorf(pos.x), chunkSize);
 		int pcz = floorDiv(cast(int) floorf(pos.z), chunkSize);
 		int w, h;
 		glfwGetFramebufferSize(window.window, &w, &h);
 		if (w <= 0 || h <= 0) {
-			glfwWaitEvents(); // minimized
-			return;
+			sinceFrame = 0;
+			return; // minimized
 		}
-		if (cast(uint) w != renderer.extent.width || cast(uint) h != renderer.extent.height) {
-			renderer.resize(w, h);
-			resetHistory = true;
-		}
-		Camera camera = makeCamera(Vec3(pos.x, pos.y + playerEye, pos.z), yaw, pitch, fieldOfView);
+		Frame* frame = render.frame();
+		frame.width = w;
+		frame.height = h;
+		frame.settings = settings;
+		Camera camera = eyeCamera();
 		// view frustum (the path tracer needs everything around the camera for shadows and bounces)
 		float aspect = cast(float) w / cast(float) h;
-		float tanV = tanf(fieldOfView * 0.5f), tanH = tanV * aspect;
+		float tanV = tanf(camera.fov * 0.5f), tanH = tanV * aspect;
 		Vec3[4] planes;
 		planes[0] = normalize(add(camera.right, mul(camera.forward, tanH)));
 		planes[1] = normalize(add(mul(camera.right, -1), mul(camera.forward, tanH)));
 		planes[2] = normalize(add(camera.up, mul(camera.forward, tanV)));
 		planes[3] = normalize(add(mul(camera.up, -1), mul(camera.forward, tanV)));
-		renderer.beginDrawList();
-		renderer.fogEnd = renderDistance * chunkSize + 4.0f; // hides where the world ends
+		frame.opaque.clear();
+		frame.water.clear();
+		frame.shadows.clear();
+		frame.fogEnd = renderDistance * chunkSize + 4.0f; // hides where the world ends
 		foreach (c; net.world.table) {
 			if (c is null || (c.mesh is null && c.waterMesh is null)) continue;
 			int dx = c.cx - pcx, dz = c.cz - pcz;
 			if (dx < -renderDistance - 1 || dx > renderDistance + 1 || dz < -renderDistance - 1 || dz > renderDistance + 1) continue;
-			if (!renderer.pathTracing) {
-				renderer.shadowList.add(cast(GpuMesh*) c.mesh);
+			if (!settings.pathTracing) {
+				if (c.mesh !is null) frame.shadows.add(handleOf(c.mesh));
 				// bounding sphere of the chunk
 				Vec3 center = Vec3(c.cx * chunkSize + chunkSize * 0.5f, chunkHeight * 0.5f, c.cz * chunkSize + chunkSize * 0.5f);
 				bool visible = true;
@@ -945,18 +1070,17 @@ struct App {
 				}
 				if (!visible) continue;
 			}
-			renderer.opaqueList.add(cast(GpuMesh*) c.mesh);
-			renderer.waterList.add(cast(GpuMesh*) c.waterMesh);
+			if (c.mesh !is null) frame.opaque.add(handleOf(c.mesh));
+			if (c.waterMesh !is null) frame.water.add(handleOf(c.waterMesh));
 		}
 		playerBuilder.clear();
 		foreach (ref p; net.players) {
 			int sky, glow;
 			lightAt(p.x, p.y + 1, p.z, sky, glow);
-			meshPlayer(playerBuilder, p.x, p.y, p.z, p.yaw, p.id, sky, glow, sitsInCart(p));
+			meshPlayer(playerBuilder, p.x, p.y, p.z, p.yaw, p.id, sky, glow, sitsInCart(p), p.item, p.pitch, guns.flashes(p.id));
 		}
 		// entities within the render distance
 		float range = renderDistance * chunkSize;
-		bool moving;
 		foreach (i; 0 .. net.entityCount) {
 			RemoteEntity* e = &net.entities[i];
 			float ex = e.x - pos.x, ez = e.z - pos.z;
@@ -970,25 +1094,28 @@ struct App {
 			} else {
 				meshEntity(playerBuilder, e.kind, e.look, e.x, e.y, e.z, e.yaw, e.pitch, e.phase, e.swing, sky, glow, e.hurt > 0);
 			}
-			moving = true;
 		}
 		particles.build(playerBuilder, (float x, float y, float z, ref int sky, ref int glow) => lightAt(x, y, z, sky, glow));
-		if (particles.count > 0) moving = true;
-		renderer.setPlayers(playerBuilder.slice());
-
-		Vec3 sun = sunDirection(net.time, dayLength);
-
-		// the path tracer averages frames, keep the history short where lighting changes quickly
-		if (net.worldChanged) changeTimer = 0.4f;
-		net.worldChanged = false;
-		changeTimer -= frameDelta;
-		uint maxHistory = 64;
-		if (net.players.length > 0 || moving) maxHistory = 16;
-		if (changeTimer > 0) maxHistory = 6;
-		bool reset = resetHistory;
+		guns.buildTracers(playerBuilder);
+		int heldSky, heldGlow;
+		lightAt(camera.pos.x, camera.pos.y, camera.pos.z, heldSky, heldGlow);
+		guns.buildHeld(heldBuilder, camera, heldSky, heldGlow);
+		frame.held.set(heldBuilder.slice());
+		frame.creatures.set(playerBuilder.slice());
+		frame.camera = camera;
+		frame.sun = sunDirection(net.time, dayLength);
+		frame.time = net.time;
+		frame.maxHistory = maxHistory;
+		frame.resetHistory = resetHistory;
 		resetHistory = false;
 		updateHud(w, h, camera);
-		renderer.render(camera, sun, reset, maxHistory, net.time);
+		frame.hud.set(hud.slice());
+		spent[CpuPart.scene] += watch.lap();
+		frame.cpu = 0;
+		frame.cpu[0 .. gameParts] = spent;
+		spent = 0;
+		sinceFrame = 0;
+		render.publish();
 	}
 
 	// other players are only known by their position
@@ -1037,6 +1164,7 @@ struct App {
 			foreach (i, ref r; recipes) state.recipeState[i] = !net.inventory.canCraft(r) ? 0 : near[r.station] ? 2 : 1;
 		}
 		state.hotbarIndex = hotbarIndex;
+		state.guns = &guns;
 		state.inventoryOpen = inventoryOpen;
 		state.mouseX = cursorX;
 		state.mouseY = cursorY;
@@ -1055,12 +1183,12 @@ struct App {
 				state.targetX = hit.x;
 				state.targetY = hit.y;
 				state.targetZ = hit.z;
-				selection.build(net.world, camera, width, height, hit, breakProgress, cast(float) (net.uptime % 1000));
-				state.marker = selection.slice();
+				if (!isGun(heldItem())) selection.build(net.world, camera, width, height, hit, breakProgress);
+				if (!isGun(heldItem())) state.marker = selection.slice();
 			}
 		}
+		state.perf = perf.visible ? &perf : null;
 		hud.build(hudFont, state);
-		renderer.setHud(hud.slice());
 	}
 
 	void updateTitle(float dt) {
@@ -1071,7 +1199,7 @@ struct App {
 		titleTimer = 0;
 		char[256] title;
 		snprintf(title.ptr, title.length, "minecraft | %s | %.0f fps | %d players | pos %.1f %.1f %.1f | block: %s%s",
-			renderer.pathTracing ? "path tracing".ptr : "rasterizer".ptr, fps, cast(int) net.players.length + 1, pos.x, pos.y, pos.z,
+			settings.pathTracing ? "path tracing".ptr : "rasterizer".ptr, fps, cast(int) net.players.length + 1, pos.x, pos.y, pos.z,
 			itemName(heldItem()).ptr, flying ? " | flying".ptr : "".ptr);
 		glfwSetWindowTitle(window.window, title.ptr);
 	}

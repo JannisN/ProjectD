@@ -374,7 +374,7 @@ struct RayHit {
 }
 
 // intersection of a ray with a box, t is where it enters and axis the side it enters through (-1: starts inside)
-private bool rayBox(ref const float[3] o, ref const float[3] d, ref const float[3] lo, ref const float[3] hi, ref float t, ref int axis) {
+bool rayBox(ref const float[3] o, ref const float[3] d, ref const float[3] lo, ref const float[3] hi, ref float t, ref int axis) {
 	float near = 0, far = 1e30f;
 	axis = -1;
 	foreach (i; 0 .. 3) {

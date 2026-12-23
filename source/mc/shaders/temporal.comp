@@ -49,11 +49,14 @@ void main() {
 	vec2 historyMoments = vec2(0.0);
 	float historyLength = 0.0;
 	float weightSum = 0.0;
-	if (frame.settings.x == 0u && z > 0.01) {
+	// what the player holds stays where it is on the screen
+	bool held = imageLoad(albedoImage, pixel).a < 0.5;
+	if (frame.settings.x == 0u && (z > 0.01 || held)) {
 		vec2 ndc = vec2(
 			dot(v, frame.prevRight.xyz) / (z * frame.prevForward.w * frame.prevRight.w),
 			-dot(v, frame.prevUp.xyz) / (z * frame.prevForward.w));
 		vec2 pf = (ndc * 0.5 + 0.5) * vec2(size) - 0.5;
+		if (held) pf = vec2(pixel);
 		ivec2 base = ivec2(floor(pf));
 		vec2 fr = pf - vec2(base);
 		for (int j = 0; j < 2; j++) {
@@ -62,7 +65,7 @@ void main() {
 				if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
 				vec4 gp = loadG(prev, q);
 				// same surface? (distance along the ray and normal)
-				if (gp.w < 0.0 || abs(gp.w - dist) > 0.05 * dist + 0.05 || dot(gp.xyz, g.xyz) < 0.85) continue;
+				if (gp.w < 0.0 || abs(gp.w - (held ? g.w : dist)) > 0.05 * dist + 0.05 || dot(gp.xyz, g.xyz) < 0.85) continue;
 				float w = (i == 0 ? 1.0 - fr.x : fr.x) * (j == 0 ? 1.0 - fr.y : fr.y);
 				vec4 h = loadHistory(prev, q);
 				historyColor += w * h.rgb;

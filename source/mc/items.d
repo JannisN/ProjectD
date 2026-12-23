@@ -7,6 +7,7 @@ module mc.items;
 
 import mc.world;
 import mc.redstone : isLamp, isInverter, isLever, isWire;
+import mc.guns : isGun, gunType;
 import core.stdc.math : fabsf, sqrtf;
 
 enum Item : ubyte {
@@ -17,6 +18,9 @@ enum Item : ubyte {
 	woodPickaxe, woodAxe, woodShovel, woodSword,
 	stonePickaxe, stoneAxe, stoneShovel, stoneSword,
 	ironPickaxe, ironAxe, ironShovel, ironSword,
+	// see guns.d
+	pistol, rifle, shotgun, bullets,
+	// (the numbers are stored in files, new ones go here)
 	end
 }
 static assert(Block.count <= Item.min);
@@ -30,7 +34,7 @@ bool isBlockItem(ubyte item) {
 
 private static immutable string[Item.end - Item.min] otherNames = ["minecart", "stick", "coal", "iron ingot", "raw meat", "cooked meat", "apple",
 	"wooden pickaxe", "wooden axe", "wooden shovel", "wooden sword", "stone pickaxe", "stone axe", "stone shovel", "stone sword",
-	"iron pickaxe", "iron axe", "iron shovel", "iron sword"];
+	"iron pickaxe", "iron axe", "iron shovel", "iron sword", "pistol", "rifle", "shotgun", "bullets"];
 
 string itemName(ubyte item) {
 	if (item < Block.count) return blockNames[item];
@@ -38,10 +42,11 @@ string itemName(ubyte item) {
 }
 
 // what the inventory of the creative mode offers, pistons, doors and rails are turned when they are placed
-static immutable ubyte[29] creativeItems = [Block.grass, Block.dirt, Block.stone, Block.cobblestone, Block.wood, Block.leaves, Block.sand,
+static immutable ubyte[32] creativeItems = [Block.grass, Block.dirt, Block.stone, Block.cobblestone, Block.wood, Block.leaves, Block.sand,
 	Block.planks, Block.snow, Block.water, Block.coalOre, Block.ironOre, Block.redstoneOre, Block.craftingTable, Block.furnace,
 	Block.torch, Block.lamp, Block.doorSouth, Block.tnt, Block.redstoneBlock, Block.leverOff, Block.wireOff, Block.redstoneLampOff,
-	Block.inverterOff, Block.pistonUp, Block.stickyPistonUp, Block.railNorthSouth, Block.poweredRailNorthSouth, Item.minecart];
+	Block.inverterOff, Block.pistonUp, Block.stickyPistonUp, Block.railNorthSouth, Block.poweredRailNorthSouth, Item.minecart,
+	Item.pistol, Item.rifle, Item.shotgun];
 
 // the item that stands for a block in all of its states, 0 if there is none
 ubyte itemOfBlock(ubyte block) {
@@ -70,7 +75,7 @@ int tierOf(ubyte item) {
 	return toolOf(item) == Tool.none ? 0 : 1 + (item - Item.woodPickaxe) / 4;
 }
 int maxStack(ubyte item) {
-	return toolOf(item) != Tool.none || item == Item.minecart ? 1 : 64;
+	return toolOf(item) != Tool.none || item == Item.minecart || isGun(item) ? 1 : 64;
 }
 // how often it can be used
 int durability(ubyte item) {
@@ -139,7 +144,7 @@ float breakTime(ubyte block, ubyte held) {
 struct Stack {
 	ubyte item; // 0: empty
 	ubyte count;
-	ubyte wear; // how often a tool has been used
+	ubyte wear; // how often a tool has been used, shots that are missing in the magazine of a gun
 }
 
 // what lies on the ground after the block is broken. random: any number
@@ -197,7 +202,7 @@ private Recipe recipe(ubyte item, int count, Station station, Ingredient a, Ingr
 
 private alias I = Ingredient;
 
-static immutable Recipe[34] recipes = [
+static immutable Recipe[38] recipes = [
 	recipe(Block.planks, 4, Station.none, I(Block.wood, 1)),
 	recipe(Item.stick, 4, Station.none, I(Block.planks, 2)),
 	recipe(Block.craftingTable, 1, Station.none, I(Block.planks, 4)),
@@ -232,12 +237,107 @@ static immutable Recipe[34] recipes = [
 	recipe(Block.pistonUp, 1, Station.craftingTable, I(Block.planks, 3), I(Block.cobblestone, 4), I(Item.ironIngot, 1), I(Block.wireOff, 1)),
 	recipe(Block.stickyPistonUp, 1, Station.craftingTable, I(Block.pistonUp, 1), I(Block.leaves, 4)),
 	recipe(Block.tnt, 1, Station.craftingTable, I(Block.sand, 4), I(Item.coal, 4)),
+	recipe(Item.pistol, 1, Station.craftingTable, I(Item.ironIngot, 4), I(Block.planks, 1)),
+	recipe(Item.rifle, 1, Station.craftingTable, I(Item.ironIngot, 8), I(Block.planks, 2), I(Block.wireOff, 2)),
+	recipe(Item.shotgun, 1, Station.craftingTable, I(Item.ironIngot, 6), I(Block.planks, 4)),
+	recipe(Item.bullets, 16, Station.craftingTable, I(Item.ironIngot, 1), I(Item.coal, 1)),
 ];
 
 // ---- pictures of the items that are not blocks: 16 x 16 pixels ----
 
+// m: metal, l: light metal, d: dark metal, w: wood, v: dark wood, b: brass, c: copper
+private static immutable string[16][4] gunPictures = [
+	[
+		"................",
+		"................",
+		"................",
+		"................",
+		".d..........d...",
+		".lllllllllllll..",
+		".mmmmmmmmmmmmm..",
+		".dddddddddddmm..",
+		"......d..dwwwm..",
+		"......d..dwwwv..",
+		"......dddd.wwv..",
+		"...........wwwv.",
+		"...........wwwv.",
+		"...........wwwv.",
+		"................",
+		"................",
+	],
+	[
+		"................",
+		"................",
+		"................",
+		"........dddd....",
+		".d......d..d....",
+		".d...lllllllll..",
+		"lllllmmmmmmmmmww",
+		"mmmmwwwwmmmmmwww",
+		"....vvvvdmmdvwww",
+		".......mm.d.wwvv",
+		"......lmm..dwv.v",
+		"......mm...wwv..",
+		".....lmm...wv...",
+		".....mm.........",
+		"................",
+		"................",
+	],
+	[
+		"................",
+		"................",
+		"................",
+		"................",
+		"................",
+		"d...............",
+		"lllllllllllm....",
+		"mmmmmmmmmmmmm...",
+		"llwwwwwllmmmww..",
+		"ddvvvvvdddmdwwww",
+		".........d.dvwww",
+		".........dddvvww",
+		"..............vv",
+		"................",
+		"................",
+		"................",
+	],
+	[
+		"................",
+		"................",
+		"...c............",
+		"..ccc....c......",
+		"..ccc...ccc.....",
+		"..ccc...ccc..c..",
+		"..bbb...ccc.ccc.",
+		"..bby...bbb.ccc.",
+		"..bby...bby.ccc.",
+		"..bby...bby.bbb.",
+		"..bby...bby.bby.",
+		"..bby...bby.bby.",
+		"..bbb...bby.bby.",
+		"..yyy...bbb.bby.",
+		"........yyy.bbb.",
+		"............yyy.",
+	],
+];
+
+private uint gunPixel(char c) {
+	switch (c) {
+		case 'm': return 0xff6a645f;
+		case 'l': return 0xff9c958f;
+		case 'd': return 0xff3a3633;
+		case 'w': return 0xff2f5688;
+		case 'v': return 0xff20395c;
+		case 'b': return 0xff48b0dc;
+		case 'y': return 0xff2c7aa6;
+		case 'c': return 0xff4676b8;
+		default: return 0;
+	}
+}
+
 // 0xAABBGGRR like the icons of the blocks, 0 is transparent. y points down
 uint itemPixel(ubyte item, int px, int py) {
+	if (item >= Item.pistol && item <= Item.bullets) return gunPixel(gunPictures[item - Item.pistol][py][px]);
 	float x = px + 0.5f, y = py + 0.5f;
 	float[3] color;
 	bool filled;
@@ -398,7 +498,8 @@ struct Inventory {
 		foreach (ref need; r.needs) {
 			if (need.item != 0) after.remove(need.item, need.count);
 		}
-		if (after.add(Stack(r.item, r.count)) != 0) return false; // no room
+		// new guns are empty
+		if (after.add(Stack(r.item, r.count, cast(ubyte) (isGun(r.item) ? gunType(r.item).magazine : 0))) != 0) return false; // no room
 		this = after;
 		return true;
 	}

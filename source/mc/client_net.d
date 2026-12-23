@@ -11,11 +11,13 @@ import mc.net;
 import mc.chat;
 import mc.items : Inventory, isItem, Stack;
 import mc.models : railShape;
+import mc.guns : isGun;
 
 struct RemotePlayer {
 	uint id;
 	String name;
 	float x = 0, y = 0, z = 0, yaw = 0, pitch = 0;
+	ubyte item; // in the hand
 }
 
 struct RemoteEntity {
@@ -35,6 +37,15 @@ struct RemoteEntity {
 struct Break {
 	int x, y, z;
 	ubyte block;
+}
+
+// one bullet of a player
+struct Shot {
+	uint player;
+	ubyte item;
+	bool first; // of those that were fired together
+	float x, y, z; // where it ended
+	ShotHit hit;
 }
 
 struct Death {
@@ -72,6 +83,8 @@ struct GameClient {
 	float knockX = 0, knockY = 0, knockZ = 0; // speed to add to the player, the program resets it
 	Death[16] deaths; // where creatures died, like breaks
 	int deathCount;
+	Shot[128] shots; // like breaks
+	int shotCount;
 	bool worldChanged; // set whenever a chunk or block changed, the renderer resets this
 
 	@disable this(ref return scope GameClient rhs);
@@ -110,6 +123,7 @@ struct GameClient {
 					players[i].z = players[last].z;
 					players[i].yaw = players[last].yaw;
 					players[i].pitch = players[last].pitch;
+					players[i].item = players[last].item;
 				}
 				players.resize(last);
 				return;
@@ -299,6 +313,25 @@ struct GameClient {
 				if (r.ok && e !is null) e.hurt = 0.35f;
 				break;
 			}
+			case MsgType.shot: {
+				uint id = r.u32();
+				ubyte item = r.u8(), n = r.u8();
+				if (!isGun(item)) break;
+				foreach (i; 0 .. n) {
+					Shot s = Shot(id, item, i == 0, r.f32(), r.f32(), r.f32(), ShotHit.nothing);
+					ubyte what = r.u8();
+					if (!r.ok || what > ShotHit.max) break;
+					s.hit = cast(ShotHit) what;
+					if (shotCount < shots.length) shots[shotCount++] = s;
+				}
+				break;
+			}
+			case MsgType.held: {
+				RemotePlayer* p = findPlayer(r.u32());
+				ubyte item = r.u8();
+				if (r.ok && p !is null) p.item = isItem(item) ? item : 0;
+				break;
+			}
 			case MsgType.mount: {
 				uint id = r.u32();
 				if (r.ok) riding = id;
@@ -405,9 +438,27 @@ struct GameClient {
 		connection.send(MsgType.steer, (ref Writer w) { w.f32(forward); });
 	}
 
-	void sendSelectSlot(int slot) {
+	void sendSelectSlot(int slot, ubyte item) {
 		if (!connected) return;
-		connection.send(MsgType.selectSlot, (ref Writer w) { w.u8(cast(ubyte) slot); });
+		connection.send(MsgType.selectSlot, (ref Writer w) {
+			w.u8(cast(ubyte) slot);
+			w.u8(item);
+		});
+	}
+
+	void sendShoot(ubyte item, bool aimed, float x, float y, float z) {
+		if (!connected) return;
+		connection.send(MsgType.shoot, (ref Writer w) {
+			w.u8(item);
+			w.u8(aimed ? 1 : 0);
+			w.f32(x);
+			w.f32(y);
+			w.f32(z);
+		});
+	}
+
+	void sendReload() {
+		if (connected) connection.sendEmpty(MsgType.reload);
 	}
 
 	void sendUseItem(ubyte item, int x, int y, int z) {
