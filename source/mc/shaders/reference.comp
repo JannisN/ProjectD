@@ -34,7 +34,7 @@ void main() {
 				float nl = dot(n, dir);
 				if (nl > 0.0 && !occluded(x + n * rayOffset, dir, frame.limits.x)) sum += throughput * nl * lightColor;
 				if (aim) {
-					Reservoir r = chooseLamp(x, n, nextFloat());
+					Reservoir r = chooseLamp(x, n, 8u, vec2(nextFloat(), nextFloat()));
 					vec3 lamp = lampLight(x, n, r);
 					if (luminance(lamp) > 0.0 && lampVisible(x, n, lightPoint(lights[r.light], r.point))) sum += throughput * lamp;
 				}

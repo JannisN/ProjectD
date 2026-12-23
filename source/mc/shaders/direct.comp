@@ -126,6 +126,8 @@ void main() {
 		vec3 x = positionOf(pixel, distance);
 		vec3 n = unpackNormal(imageLoad(normalImage[0], pixel).rg);
 		float sunlit = sunLight(pixel, number, x, n, light);
+		// (the moon is weaker than most lamps)
+		if (luminance(light) > 0.3) imageStore(motionImage, pixel, vec4(imageLoad(motionImage, pixel).xyz, 1.0));
 		Reservoir own = firstChoice(pixel, number, x, n);
 		kept = feature(useTemporalReuse | useSpatialReuse) ? reuse(pixel, x, n, own) : own;
 		vec3 lamp = lampLight(x, n, kept);

@@ -5,7 +5,7 @@
 vec3 oneLight(vec3 x, vec3 n) {
 	vec3 sunDir = normalize(frame.sun.xyz), lightDir = mainLightDirection(sunDir);
 	vec3 sun = mainLightColor(sunDir) * max(dot(n, lightDir), 0.0);
-	Reservoir r = chooseLamp(x, n, nextFloat());
+	Reservoir r = chooseLamp(x, n, 8u, vec2(nextFloat(), nextFloat()));
 	vec3 lamp = lampLight(x, n, r);
 	float a = luminance(sun), b = luminance(lamp), choice = nextFloat() * (a + b);
 	vec2 u = vec2(nextFloat(), nextFloat());
@@ -26,7 +26,7 @@ float sunLight(ivec2 pixel, uint number, vec3 x, vec3 n, out vec3 light) {
 }
 
 Reservoir firstChoice(ivec2 pixel, uint number, vec3 x, vec3 n) {
-	return chooseLamp(x, n, noisePair(pixel, number, 1u).x);
+	return chooseLamp(x, n, 16u, noisePair(pixel, number, 1u));
 }
 
 const float brightest = 20.0; // a single sample may not be brighter

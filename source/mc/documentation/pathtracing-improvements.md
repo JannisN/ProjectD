@@ -79,7 +79,26 @@ Without the cache the room only has 62 % of its brightness and the dungeon 90 %:
 - The cache has $2^{18}$ entries (8 MiB) instead of $2^{20}$, averages 128 samples instead of 32 frames, and limits entries near changes to 6 samples.
 - Lamps are boxes with up to 6 visible sides instead of single faces, which also describes torches.
 
-### 0.5 Still open
+### 0.5 Afterwards: less noise from lamps
+
+The noise of lamps was still too strong before many frames were averaged. Now the lamp is chosen among 16 instead of 8 candidates and with blue noise, and the filter works harder while the average is short (sections 5.2, 8.2 and 8.3 of
+[pathtracing.md](pathtracing.md)). *Noise* is half the relMSE between two pictures of the same view with different random numbers, *error* that against the reference, both times 1000. The hall is a new place with 4 torches, 2 lamps and pillars.
+
+| | noise, before | noise, now | error, before | error, now |
+|---|---|---|---|---|
+| dungeon, 1 frame | 8.8 | **0.66** | 16.5 | **7.0** |
+| dungeon, 4 frames | 2.6 | **0.56** | 5.6 | **4.1** |
+| dungeon, flight of 40 frames | 2.2 | **0.22** | 4.8 | **3.4** |
+| dungeon, 32 frames | 0.28 | **0.17** | 3.1 | **2.9** |
+| hall, 1 frame | 2.8 | **0.24** | **5.6** | 6.1 |
+| hall, 4 frames | 0.89 | **0.28** | **2.8** | 3.6 |
+| hall, flight of 40 frames | 0.41 | **0.08** | **2.3** | 2.6 |
+| hall, 32 frames | 0.21 | **0.12** | 1.9 | **1.8** |
+
+In the hall the error of the first frames is higher although there is less noise: the light is softer than it should be until about 16 frames are averaged. Frames took 4 to 7 % longer (software driver). The numbers in 0.1 to 0.3 are from before this change; those of the cave
+in 0.1 and 0.2 contain the noise of their own reference, so the real error there is smaller. In flights over the meadow and through the room the error is 7 and 25 % higher than before.
+
+### 0.6 Still open
 
 - Times on a real graphics card, and whether half resolution for the indirect light pays there.
 - Corners of closed rooms are a bit too bright, while such rooms as a whole are about 5 % too dark.

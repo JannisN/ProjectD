@@ -12,31 +12,7 @@ float changeOf(vec2 g) {
 	return clamp((abs(g.x) / (g.y + 1e-3) - 0.03) * 1.2, 0.0, 1.0);
 }
 
-vec4 cubic(float f) {
-	return 0.5 * vec4(((2.0 - f) * f - 1.0) * f, (3.0 * f - 5.0) * f * f + 2.0, ((4.0 - 3.0 * f) * f + 1.0) * f, (f - 1.0) * f * f);
-}
-
-// The direct light between the pixels, with a Catmull-Rom spline: with the usual linear one thin shadows would be blurred
-// a bit more in every frame in which the camera moves. False if not all 16 pixels belong to the surface.
-bool sharpHistory(ivec2 base, vec2 f, vec3 n, float expected, out vec3 light) {
-	vec4 wx = cubic(f.x), wy = cubic(f.y);
-	vec3 low = vec3(1e9), high = vec3(0.0);
-	light = vec3(0.0);
-	for (int j = 0; j < 4; j++) {
-		for (int i = 0; i < 4; i++) {
-			ivec2 q = base + ivec2(i, j) - 1;
-			if (!sameSurface(q, n, expected)) return false;
-			vec3 c = imageLoad(historyDirect[1], q).rgb;
-			light += wx[i] * wy[j] * c;
-			if (i == 1 || i == 2) if (j == 1 || j == 2) {
-				low = min(low, c);
-				high = max(high, c);
-			}
-		}
-	}
-	light = clamp(light, low, high);
-	return true;
-}
+const float shortAverage = 4.0;
 
 void main() {
 	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -69,15 +45,18 @@ void main() {
 				float w = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y);
 				ivec2 q = base + ivec2(i, j);
 				if (w <= 0.0 || !sameSurface(q, n, motion.z)) continue;
-				sumDirect += w * imageLoad(historyDirect[1], q);
+				vec4 h = imageLoad(historyDirect[1], q);
+				sumDirect += w * vec4(h.rgb, abs(h.a));
 				sumIndirect += w * imageLoad(historyIndirect[1], q);
 				sumMoments += w * imageLoad(moments[1], q);
 				weightSum += w;
 			}
 		}
-		vec3 sharp;
-		if (weightSum > 0.999 && min(f.x, f.y) >= 0.0 && max(abs(f.x - 0.5), abs(f.y - 0.5)) < 0.499
-			&& sharpHistory(base, f, n, motion.z, sharp)) sumDirect.rgb = sharp * weightSum;
+	}
+
+	bool sunNear = false;
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) sunNear = sunNear || imageLoad(motionImage, clamp(pixel + ivec2(x, y), ivec2(0), size - 1)).w > 0.5;
 	}
 
 	vec2 l = vec2(luminance(direct), luminance(indirect));
@@ -85,9 +64,9 @@ void main() {
 	vec2 count = vec2(1.0); // frames in the average
 	vec2 alpha = vec2(1.0);
 	if (weightSum > 0.01) {
-		// Reading between the pixels blurs a bit in every frame, thin shadows would be gone after a few steps. The direct
-		// light has little noise and gets along with a short average while the point moves over the screen
-		vec2 longest = vec2(motion.xy == vec2(0.0) ? float(frame.settings.y) : 4.0, float(frame.settings.y));
+		// Reading between the pixels blurs a bit in every frame, thin shadows of the sun would be gone after a few steps.
+		// Its light has little noise and gets along with a short average while the point moves over the screen
+		vec2 longest = vec2(motion.xy != vec2(0.0) && sunNear ? 4.0 : float(frame.settings.y), float(frame.settings.y));
 		count = min(vec2(sumDirect.a, sumIndirect.a) / weightSum + 1.0, longest);
 		alpha = 1.0 / count;
 		if (feature(useGradients)) {
@@ -101,23 +80,39 @@ void main() {
 	}
 	vec2 variance = max(newMoments.yw - newMoments.xz * newMoments.xz, vec2(0.0));
 	if (min(count.x, count.y) < 4.0) {
-		// that says little yet, look at the neighbours as well
-		vec4 sum = vec4(0.0);
-		for (int y = -1; y <= 1; y++) {
-			for (int x = -1; x <= 1; x++) {
-				ivec2 q = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
+		// that says little yet, look at the surface around it as well
+		vec3 center = positionOf(pixel, distance);
+		vec4 sum = vec4(0.0), close = vec4(0.0); // close: only 3 x 3 pixels
+		vec2 weights = vec2(0.0);
+		for (int y = -3; y <= 3; y++) {
+			for (int x = -3; x <= 3; x++) {
+				ivec2 q = pixel + ivec2(x, y);
+				if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
+				float d = imageLoad(distanceImage[0], q).r;
+				if (d < 0.0 || dot(unpackNormal(imageLoad(normalImage[0], q).rg), n) < 0.9 || abs(dot(n, positionOf(q, d) - center)) > 0.03 + 0.01 * distance) continue;
+				sunNear = sunNear || imageLoad(motionImage, q).w > 0.5;
 				float a = luminance(unpackColor(imageLoad(noisyDirect[0], q).r)), b = luminance(unpackColor(imageLoad(noisyIndirect[0], q).r));
-				sum += vec4(a, a * a, b, b * b);
+				vec4 c = vec4(a, a * a, b, b * b);
+				sum += c;
+				weights.x += 1.0;
+				if (max(abs(x), abs(y)) < 2) {
+					close += c;
+					weights.y += 1.0;
+				}
 			}
 		}
-		sum /= 9.0;
+		sum = sunNear ? close / max(weights.y, 1.0) : sum / max(weights.x, 1.0);
 		vec2 around = max(sum.yw - sum.xz * sum.xz, vec2(0.0));
 		variance = mix(max(variance, around), variance, greaterThanEqual(count, vec2(4.0)));
 	}
 	// the average varies less than its samples
 	if (feature(useMeanVariance)) variance *= alpha / (2.0 - alpha);
+	// As long as the average is short the noise of the lamps has large spots, and those look like something real to the
+	// filter. So it gets told that there is more noise than was measured. Shadows of the sun are clear from the beginning
+	vec2 more = 1.0 + shortAverage / count;
+	variance *= vec2(sunNear ? 1.0 : more.x, more.y);
 
-	imageStore(historyDirect[0], pixel, vec4(direct, count.x));
+	imageStore(historyDirect[0], pixel, vec4(direct, sunNear ? -count.x : count.x)); // (the filter wants to know both)
 	imageStore(historyIndirect[0], pixel, vec4(indirect, count.y));
 	imageStore(moments[0], pixel, newMoments);
 	imageStore(filteredDirect[0], pixel, vec4(direct, variance.x));

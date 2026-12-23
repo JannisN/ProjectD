@@ -109,26 +109,29 @@ float target(vec3 x, vec3 n, uint light, uint point) {
 	return l.power <= 0.0 ? 0.0 : luminance(l.radiance) * geometryTerm(x, n, lightPoint(l, point));
 }
 
-const uint candidates = 8u;
-
 // Resampled importance sampling: draws a few candidates from the list and keeps one with a probability proportional
-// to its brightness. first: random number for the lights, the candidates are spread evenly over the list
-Reservoir chooseLamp(vec3 x, vec3 n, float first) {
+// to its brightness. The random number u.x spreads the candidates evenly over the list, u.y decides which one is kept.
+// One number is enough for all these decisions: what is left of it after each is again evenly distributed. If it differs
+// between neighbors (blue noise) they choose different lamps, and the filter has less to do
+Reservoir chooseLamp(vec3 x, vec3 n, uint candidates, vec2 u) {
 	Reservoir r = Reservoir(noLight, 0u, 0.0, 1.0);
 	uint cell = cellOf(x), count = cellCount(cell);
 	if (count == 0u) return r;
 	float sum = 0.0, best = 0.0;
 	for (uint i = 0u; i < candidates; i++) {
-		uint light = cellLight(cell, min(uint((float(i) + first) / float(candidates) * float(count)), count - 1u));
+		uint light = cellLight(cell, min(uint((float(i) + u.x) / float(candidates) * float(count)), count - 1u));
 		uint point;
 		float area = samplePoint(lights[light], x, vec3(nextFloat(), nextFloat(), nextFloat()), point);
-		float choice = nextFloat();
 		if (area <= 0.0) continue;
 		float brightness = target(x, n, light, point);
 		// brightness / density, density = 1 / (count * area)
 		float w = brightness * float(count) * area / float(candidates);
+		if (w <= 0.0) continue;
 		sum += w;
-		if (w > 0.0 && choice * sum < w) {
+		float p = w / sum;
+		bool keep = u.y < p;
+		u.y = min(keep ? u.y / p : (u.y - p) / (1.0 - p), 0.999999);
+		if (keep) {
 			r.light = light;
 			r.point = point;
 			best = brightness;

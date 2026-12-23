@@ -46,6 +46,11 @@ void main() {
 			if (both) variance.x += w * loadDirect(q).a;
 		}
 	}
+	// The wide steps are only for lamps whose light was averaged over a few frames. Later they would blur the shadows, and
+	// those of the sun are thin and clear from the beginning
+	float frames = imageLoad(historyDirect[0], pixel).a; // negative: the sun shines here or next to it
+	float reach = iteration < 2u ? 1.0 : frames < 0.0 ? 0.0 : clamp(2.0 - frames / 8.0, 0.0, 1.0);
+
 	vec2 l = vec2(luminance(direct.rgb), luminance(indirect.rgb));
 	vec2 sigma = vec2(tolerance(variance.x), tolerance(variance.y));
 
@@ -70,7 +75,7 @@ void main() {
 			sumWeight.y += wl;
 			if (both) {
 				c = loadDirect(q);
-				wl = w * exp(-abs(l.x - luminance(c.rgb)) / sigma.x);
+				wl = reach * w * exp(-abs(l.x - luminance(c.rgb)) / sigma.x);
 				sumDirect += vec4(c.rgb * wl, c.a * wl * wl);
 				sumWeight.x += wl;
 			}

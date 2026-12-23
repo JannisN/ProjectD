@@ -145,7 +145,7 @@ $$
 \hat p(y)=\operatorname{lum}\big(L_e(y)\big)\,G(x,y),\qquad G(x,y)=\frac{\cos\theta\,\cos\theta'}{\pi\,\lVert x-y\rVert^2}
 $$
 
-$M=8$ candidates are drawn: a lamp of the cell ($n$ of them) and a point that is evenly distributed over the area $A$ of its faces that can be seen from $x$. Their
+$M=16$ candidates are drawn (8 for the hits of longer paths): a lamp of the cell ($n$ of them) and a point that is evenly distributed over the area $A$ of its faces that can be seen from $x$. Their
 density is $\frac1{nA}$. One is kept with a probability proportional to its weight $w_i$ (*resampled importance sampling*), and the result is
 
 $$
@@ -154,12 +154,13 @@ E_\text{lamp}=L_e(y)\,G(x,y)\,W\;V(x,y)
 $$
 
 $W$ takes the place of one over the density. Its expected value is exact, whatever $\hat p$ is, as long as it is not 0 where there is light. Only the chosen one needs a shadow ray.
+The decisions which candidate to keep all come from one number of the blue noise (what is left of it after a decision is evenly distributed again), so neighbors choose different lamps and their errors cancel in the filter.
 
 Random rays that hit a lamp from the list of the cell they started in add nothing, it would count twice. Lamps beyond the 32, or those that are turned (levers), are still found by chance.
 
 **Reuse** (*switches* `temporal` and `spatial`, both off). `direct.comp` can add the choice of the last frame, and those of 3 random pixels within 20 pixels, as further candidates (*ReSTIR DI*). A sample that several
 pixels could have drawn is weighted by how likely it was in each of them, $m_i(y)=c_i\hat p_i(y)/\sum_j c_j\hat p_j(y)$ with $c$ the number of samples a choice stands for, so the result stays exact. It is off because it did not pay:
-the error went up in some of the five test scenes and down in others. 8 candidates from a good list are enough for the few lamps of this world. With thousands of them in sight this may change. If it is switched on, section 7 compares
+the error went up in some of the five test scenes and down in others. The candidates from a good list are enough for the few lamps of this world. With thousands of them in sight this may change. If it is switched on, section 7 compares
 the light of the first choice with that of the reused one, so turn off `changes` too for an honest comparison.
 
 ## 6. Indirect light and the radiance cache
@@ -249,8 +250,8 @@ $$
 N \leftarrow \min(N'+1, 64),\qquad \alpha=\tfrac1N+\big(1-\tfrac1N\big)\lambda,\qquad \bar E \leftarrow (1-\alpha)\bar E' + \alpha E,\qquad N\leftarrow\tfrac1\alpha
 $$
 
-The limit is 4 instead of 64 for the *direct* light of points that move over the screen. Reading between the pixels blurs a little in every frame, and in an average over 64 frames the thin shadows of steps were gone. Direct light has little noise
-and gets along with 4 frames plus the filter. In a flight over a meadow this made the error 2.7 times smaller, with many lamps in a dungeon it became 13 % larger.
+The limit is 4 instead of 64 for the *direct* light of points that move over the screen **where the sun shines or right next to it**. Reading between the pixels blurs a little in every frame, and in an average over 64 frames the thin shadows of steps
+were gone. The sun has little noise and gets along with 4 frames plus the filter. Lamps are noisier and keep the 64.
 
 While $N<64$ and nothing changes this is exactly the mean of all frames so far. After that it is an exponential average in which old
 frames fade away.
@@ -261,13 +262,17 @@ $$
 \mu_1 = \overline{l},\qquad \mu_2=\overline{l^2},\qquad \sigma^2 = \max(\mu_2-\mu_1^2,\,0)\cdot\frac{\alpha}{2-\alpha}
 $$
 
-The last factor turns the variance of a sample into that of the average (*switch* `variance`). During the first 3 frames this says little, so the variance of the $3\times3$ pixels around it is used if it is larger.
+The last factor turns the variance of a sample into that of the average (*switch* `variance`). During the first 3 frames this says little, so the variance of the
+$7\times7$ pixels around it on the same surface is used if it is larger ($3\times3$ near the light of the sun).
+
+The noise of lamps in a short average has large spots, and to the filter those look like something real. So it is told that there is more noise than was measured, $\sigma^2\leftarrow\sigma^2\,(1+4/N)$. Direct light near the sun is left as it is.
 
 ### 8.3 The à-trous filter
 
 What is still noisy is averaged with the neighbours, but only with those that show a similar surface with similar
 light. A blur over a large area normally needs a lot of samples; the à-trous ("with holes") wavelet filter
-uses a $5\times5$ kernel whose samples move apart, $2^i$ pixels in iteration $i$. Direct light has sharp shadows and little noise and gets 2 iterations, indirect light is smooth and gets 5, which reach $\pm62$ pixels.
+uses a $5\times5$ kernel whose samples move apart, $2^i$ pixels in iteration $i$. Indirect light is smooth and gets 5 iterations, which reach $\pm62$ pixels.
+Direct light gets 2, plus the 3 wide ones where the light of lamps was averaged over a few frames only: they count fully up to $N=8$ and not at all from $N=16$ on, when they would only blur the shadows.
 
 $$
 E_{i+1}(p) = \frac{\sum_{q} h(q)\,w(p,q)\,E_i(p+2^i q)}{\sum_q h(q)\,w(p,q)},
@@ -372,7 +377,7 @@ at the beginning of a frame waits for the one before. A mesh that is removed is 
 | light of the normal map as a ratio | the bumps have no influence on the light that they pass on |
 | water without refraction | objects under water are not displaced |
 | the filtered indirect light is fed back | the darkness in corners is slightly blurred, a corner of a closed room is a bit too bright |
-| short average of direct light in motion | a bit more noise around lamps while the camera moves |
+| strong filter while the average is short | shadows and bright spots of lamps are soft for the first 16 frames |
 
 ## 15. All constants
 
@@ -383,19 +388,21 @@ at the beginning of a frame waits for the one before. A mesh that is removed is 
 | limit of a sample | 20 | `paths.glsl` |
 | start of new rays above the surface | 0.003 | `trace.glsl` |
 | length of rays | render distance + 32 | `renderer.d` |
-| candidates for a lamp | 8 | `lights.glsl` |
+| candidates for a lamp | 16, 8 for further hits | `paths.glsl` |
 | cells of the light grid, lamps in each | $32\times8\times32$, 32 | `lights.d`, `lights.glsl` |
 | pixels that update the cache | 1 of 25, 4 hits | `cache_update.comp` |
 | samples of a cache entry, after a change | 128, 6 | `cache_resolve.comp` |
 | entries of the cache | $2^{18}$ | `gpu_data.d`, `cache.glsl` |
 | tolerance for distance, normal | 5 % + 0.05, 0.85 | `common.glsl` |
 | longest history | 64 | `renderer.d` |
-| the same for direct light in motion | 4 | `temporal.comp` |
+| the same for direct light near the sun, in motion | 4 | `temporal.comp` |
+| additional variance of short averages | $1+4/N$ | `temporal.comp` |
 | reaction to changes | $1.2\,(\lambda-0.03)$ | `temporal.comp` |
 | exponent of the normal weight | 64 | `atrous.comp` |
 | tolerance of the plane weight | $0.03+0.01t$ | `atrous.comp` |
 | brightness weight | $4\sigma+0.02$ | `atrous.comp` |
-| iterations for direct, indirect light | 2, 5 | `gpu_data.d` |
+| iterations | 5 | `gpu_data.d` |
+| wide iterations for direct light | up to $N=8$, fading until 16 | `atrous.comp` |
 | variance clipping | $1.25\sigma$ | `taa.comp` |
 | $\alpha$ of the anti aliasing | 0.1 to 0.25 | `taa.comp` |
 

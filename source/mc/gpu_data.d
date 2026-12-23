@@ -134,7 +134,7 @@ static immutable string[TracePass.count] traceShaderNames = ["cache_update", "ca
 	"gradient_filter", "temporal", "atrous", "composite", "reference"];
 
 enum uint cacheEntries = 1 << 18, cacheEntrySize = 32; // see shaders/cache.glsl
-enum uint directIterations = 2, indirectIterations = 5; // of the a-trous filter
+enum uint directIterations = 5, indirectIterations = 5; // of the a-trous filter
 
 // collects what a descriptor set refers to
 struct SetWriter {
