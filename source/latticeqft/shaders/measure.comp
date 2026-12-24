@@ -1,0 +1,58 @@
+#version 450
+// Local observables, summed over the 64 sites of a workgroup:
+//   0: spatial plaquettes, 1: temporal plaquettes (Re tr / 3, average over the 3 planes)
+//   2: energy density E = 1/4 G G with the clover field strength, 3: topological charge density
+// flags = 1: also write E and q of every site into the density buffer
+#extension GL_GOOGLE_include_directive : enable
+#include "su3.glsl"
+
+shared vec4 parts[64];
+
+// field strength from the four plaquettes around x in the plane mu, nu
+Mat clover(uvec4 x, uint mu, uint nu, out float re) {
+	uvec4 xp = up(x, mu), yp = up(x, nu), xd = down(x, mu), yd = down(x, nu);
+	uvec4 xdyd = down(xd, nu), xdyp = up(xd, nu), xpyd = down(xp, nu);
+	Mat ux = link(x, mu), uy = link(x, nu);
+	Mat p = mulDagger(mulDagger(mul(ux, link(xp, nu)), link(yp, mu)), uy);
+	re = reTrace(p) / 3.0;
+	Mat uxd = link(xd, mu), uyd = link(yd, nu);
+	// U_nu(x) U_mu(x+nu-mu)^+ U_nu(x-mu)^+ U_mu(x-mu)
+	p = add(p, mul(mulDagger(mulDagger(uy, link(xdyp, mu)), link(xd, nu)), uxd));
+	// U_mu(x-mu)^+ U_nu(x-mu-nu)^+ U_mu(x-mu-nu) U_nu(x-nu)
+	p = add(p, mul(daggerMul(mul(link(xdyd, nu), uxd), link(xdyd, mu)), uyd));
+	// U_nu(x-nu)^+ U_mu(x-nu) U_nu(x+mu-nu) U_mu(x)^+
+	p = add(p, mulDagger(mul(daggerMul(uyd, link(yd, mu)), link(xpyd, nu)), ux));
+	return scale(algebra(p), 0.25);
+}
+
+void main() {
+	uint site = gl_GlobalInvocationID.x;
+	vec4 r = vec4(0);
+	if (site < siteCount()) {
+		uvec4 x = sitePosition(site);
+		float xy, xz, yz, xt, yt, zt;
+		Mat fxy = clover(x, 0, 1, xy), fzt = clover(x, 2, 3, zt);
+		float energy = scalar(fxy, fxy) + scalar(fzt, fzt);
+		float charge = scalar(fxy, fzt);
+		Mat fxz = clover(x, 0, 2, xz), fyt = clover(x, 1, 3, yt);
+		energy += scalar(fxz, fxz) + scalar(fyt, fyt);
+		charge -= scalar(fxz, fyt);
+		Mat fxt = clover(x, 0, 3, xt), fyz = clover(x, 1, 2, yz);
+		energy += scalar(fxt, fxt) + scalar(fyz, fyz);
+		charge += scalar(fxt, fyz);
+		charge /= 4.0 * PI * PI;
+		r = vec4((xy + xz + yz) / 3.0, (xt + yt + zt) / 3.0, energy, charge);
+		if (pc.flags == 1) density[site] = vec2(energy, charge);
+	}
+	parts[gl_LocalInvocationIndex] = r;
+	barrier();
+	if (gl_LocalInvocationIndex == 0) {
+		vec4 s = vec4(0);
+		for (int i = 0; i < 64; i++) s += parts[i];
+		uint o = pc.offset + 4 * gl_WorkGroupID.x;
+		sums[o] = s.x;
+		sums[o + 1] = s.y;
+		sums[o + 2] = s.z;
+		sums[o + 3] = s.w;
+	}
+}

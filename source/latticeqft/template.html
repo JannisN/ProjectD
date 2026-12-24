@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lattice QFT: SU(3) gauge theory</title>
+<style>
+:root {
+	color-scheme: light;
+	--plane: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666; --grid: #e7e7e7; --axis: #c2c2c2;
+	--border: rgba(11,11,11,0.10);
+	--c1: #257de0; --c2: #f47230; --c3: #00b894;
+	--b0: #84b9f3; --b1: #519ced; --b2: #257de0; --b3: #1b64be; --b4: #0f4a96; --b5: #0b2c5c;
+	--good: #006c10; --bad: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+	:root:where(:not([data-theme="light"])) {
+		color-scheme: dark;
+		--plane: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c; --grid: #303030; --axis: #474747;
+		--border: rgba(255,255,255,0.10);
+		--c1: #338ced; --c2: #e76624; --c3: #00a888;
+		--b0: #1757ac; --b1: #2370cd; --b2: #338ced; --b3: #6aabf1; --b4: #9dc8f7; --b5: #cce3fd;
+		--good: #53c556; --bad: #eb6263;
+	}
+}
+:root[data-theme="dark"] {
+	color-scheme: dark;
+	--plane: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c; --grid: #303030; --axis: #474747;
+	--border: rgba(255,255,255,0.10);
+	--c1: #338ced; --c2: #e76624; --c3: #00a888;
+	--b0: #1757ac; --b1: #2370cd; --b2: #338ced; --b3: #6aabf1; --b4: #9dc8f7; --b5: #cce3fd;
+	--good: #53c556; --bad: #eb6263;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--plane); color: var(--ink); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1120px; margin: 0 auto; padding: 40px 20px 80px; }
+h1 { font-size: 30px; line-height: 1.2; margin: 0 0 12px; text-wrap: balance; }
+h2 { font-size: 21px; margin: 56px 0 6px; text-wrap: balance; }
+h3 { font-size: 15px; margin: 0 0 2px; }
+p { max-width: 72ch; margin: 8px 0; }
+.sub { color: var(--ink2); font-size: 13px; margin: 0 0 10px; }
+.row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px; margin-top: 18px; align-items: start; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; margin-top: 24px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; min-width: 0; margin: 0; }
+.tile .value { font-size: 28px; font-weight: 600; line-height: 1.25; }
+.tile .label, .tile .note { color: var(--ink2); font-size: 13px; }
+svg { display: block; width: 100%; overflow: visible; }
+svg:focus-visible { outline: 2px solid var(--c1); outline-offset: 4px; border-radius: 4px; }
+svg text { fill: var(--ink2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--ink2); margin: 0 0 8px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend svg { width: 18px; height: 10px; flex: none; }
+details { margin-top: 10px; font-size: 13px; }
+summary { cursor: pointer; color: var(--ink2); }
+.scroll { overflow-x: auto; max-height: 360px; }
+table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; margin-top: 6px; }
+th, td { text-align: right; padding: 4px 12px 4px 0; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { color: var(--ink2); font-weight: 500; }
+th:first-child, td:first-child { text-align: left; }
+#tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.18); padding: 8px 10px; font-size: 13px; line-height: 1.45; display: none; z-index: 9; max-width: 300px; }
+#tip div { display: flex; align-items: center; gap: 6px; }
+#tip i { width: 12px; height: 2px; flex: none; }
+#tip span { color: var(--ink2); }
+.controls { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: end; margin-top: 18px; font-size: 13px; }
+.controls fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.controls legend, .controls .name { color: var(--ink2); padding: 0; display: block; margin-bottom: 4px; }
+.maps { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 16px; }
+.maps canvas { width: 100%; aspect-ratio: 1; image-rendering: pixelated; border-radius: 4px; display: block; }
+.ramp { height: 8px; border-radius: 4px; margin-top: 8px; }
+.ends { display: flex; justify-content: space-between; color: var(--ink2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.pull { font-weight: 500; }
+math { font-size: 1.08em; }
+math[display=block] { margin: 14px 0; text-align: left; max-width: 100%; overflow-x: auto; }
+footer { color: var(--ink2); font-size: 13px; margin-top: 56px; }
+</style>
+</head>
+<body>
+<main>
+<h1>The strong force on a lattice</h1>
+<p id="intro"></p>
+<div class="tiles" id="tiles"></div>
+
+<h2>Energy density of the vacuum</h2>
+<p>A cut through one configuration of the gluon field, a typical state of empty space. Without smoothing the picture is dominated by fluctuations of the size of one lattice spacing. The gradient flow averages the field over a radius of <math><msqrt><mrow><mn>8</mn><mi>t</mi></mrow></msqrt></math>, and structures of physical size appear. Many of them also carry topological charge.</p>
+<div class="controls" id="mapControls">
+	<fieldset><legend>Quantity</legend>
+		<label><input type="radio" name="quantity" value="energy" checked> energy density</label>
+		<label><input type="radio" name="quantity" value="charge"> topological charge density</label>
+	</fieldset>
+	<label><span class="name">Slice z = <output id="sliceOut">0</output></span><input type="range" id="slice" min="0" max="15" value="0"></label>
+</div>
+<div class="card" style="margin-top:12px"><div class="maps" id="maps"></div><p class="sub" id="mapNote" style="margin:12px 0 0"></p></div>
+
+<h2>Renormalization of the energy density</h2>
+<p>The energy density at flow time 0 has no continuum limit: measured in physical units it grows without bound as the lattice spacing <var>a</var> goes to zero. At any positive flow time it is finite. Then the results of all lattices fall onto one curve, although their bare couplings and spacings differ.</p>
+<div class="row">
+	<figure class="card" id="divergence"></figure>
+	<figure class="card" id="flow"></figure>
+</div>
+
+<h2>Running coupling</h2>
+<p>The renormalized energy density defines a coupling at the energy scale μ:</p>
+<math display="block"><mrow><mi>α</mi><mo stretchy="false">(</mo><mi>μ</mi><mo stretchy="false">)</mo><mo>=</mo><mfrac><mrow><mn>4</mn><mi>π</mi></mrow><mrow><mn>3</mn></mrow></mfrac><msup><mi>t</mi><mn>2</mn></msup><mo stretchy="false">⟨</mo><mi>E</mi><mo stretchy="false">(</mo><mi>t</mi><mo stretchy="false">)</mo><mo stretchy="false">⟩</mo><mo>,</mo><mspace width='2em'></mspace><mi>μ</mi><mo>=</mo><mfrac><mrow><mn>1</mn></mrow><mrow><msqrt><mrow><mn>8</mn><mi>t</mi></mrow></msqrt></mrow></mfrac></mrow></math>
+<p>It becomes weaker at short distances, which is asymptotic freedom. The second chart shows the other side of renormalization: how the lattice spacing depends on the bare coupling that is put in. The two loop formula of perturbation theory is not accurate at these couplings.</p>
+<div class="row">
+	<figure class="card" id="coupling"></figure>
+	<figure class="card" id="spacing"></figure>
+</div>
+
+<h2>Force between static quarks</h2>
+<p>The potential of a heavy quark and antiquark from Wilson loops. At large distances it rises linearly, so the quarks cannot be separated: confinement. Distances are in units of the Sommer scale <math><msub><mi>r</mi><mn>0</mn></msub></math> ≈ 0.5 fm, energies are relative to the potential at <math><msub><mi>r</mi><mn>0</mn></msub></math>. The curve is</p>
+<math display="block"><mrow><mi>V</mi><mo stretchy="false">(</mo><mi>r</mi><mo stretchy="false">)</mo><mo>=</mo><mi>c</mi><mo>−</mo><mfrac><mrow><mi>e</mi></mrow><mrow><mi>r</mi></mrow></mfrac><mo>+</mo><mi>σ</mi><mi>r</mi></mrow></math>
+<div class="row"><figure class="card" id="potential"></figure></div>
+
+<h2>Energy density of the hot gluon gas</h2>
+<p>With only four time slices the lattice has a temperature. At T<sub>c</sub> the gluons are set free, and energy density and pressure rise. They come from the difference of the average plaquettes P of the hot and P₀ of the cold lattice, which removes the divergent vacuum part:</p>
+<math display="block"><mrow><mfrac><mrow><mi>p</mi></mrow><mrow><msup><mi>T</mi><mn>4</mn></msup></mrow></mfrac><mo>=</mo><mn>6</mn><msubsup><mi>N</mi><mi>t</mi><mn>4</mn></msubsup><mo>∫</mo><mi>d</mi><mi>β</mi><mo stretchy="false">(</mo><mi>P</mi><mo>−</mo><msub><mi>P</mi><mn>0</mn></msub><mo stretchy="false">)</mo><mo>,</mo><mspace width='2em'></mspace><mfrac><mrow><mi>ε</mi><mo>−</mo><mn>3</mn><mi>p</mi></mrow><mrow><msup><mi>T</mi><mn>4</mn></msup></mrow></mfrac><mo>=</mo><mo>−</mo><mn>6</mn><msubsup><mi>N</mi><mi>t</mi><mn>4</mn></msubsup><mfrac><mrow><mi>d</mi><mi>β</mi></mrow><mrow><mi>d</mi><mi>ln</mi><mspace width="0.17em"></mspace><mi>a</mi></mrow></mfrac><mo stretchy="false">(</mo><mi>P</mi><mo>−</mo><msub><mi>P</mi><mn>0</mn></msub><mo stretchy="false">)</mo></mrow></math>
+<p>The thin lines are the same analysis applied to the published plaquettes of Boyd et al. (1996).</p>
+<div class="row">
+	<figure class="card" id="thermo"></figure>
+	<figure class="card" id="polyakov"></figure>
+</div>
+<div class="card" style="margin-top:16px">
+	<h3>Polyakov loop in the complex plane</h3>
+	<p class="sub">Every dot is one configuration. Below T<sub>c</sub> the loop fluctuates around zero, above it picks one of three equivalent directions</p>
+	<div class="maps" id="scatter"></div>
+</div>
+
+<h2>Topological charge</h2>
+<p>The gradient flow also brings out the topology of the field. Each line is one configuration. As it becomes smooth, its charge settles near a whole number.</p>
+<div class="row"><figure class="card" id="topology"></figure><figure class="card" id="susceptibility"></figure></div>
+
+<h2>Comparison with published results</h2>
+<p>The last column is the difference in units of the combined statistical error. Of independent results, about two thirds should lie within 1 and nearly all within 3.</p>
+<div class="card"><div id="checks" class="scroll" style="max-height:none"></div></div>
+<footer id="footer"></footer>
+</main>
+<div id="tip" role="status"></div>
+<script>
+const DATA = /*DATA*/null;
+</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+function svg(name, attributes, parent) {
+	const e = document.createElementNS(NS, name);
+	for (const k in attributes) e.setAttribute(k, attributes[k]);
+	if (parent) parent.appendChild(e);
+	return e;
+}
+function html(name, text, parent, className) {
+	const e = document.createElement(name);
+	if (text !== undefined && text !== null) e.textContent = text;
+	if (className) e.className = className;
+	if (parent) parent.appendChild(e);
+	return e;
+}
+// 0.5938(12): the error in units of the last digits
+function withError(v, e) {
+	if (v === null || v === undefined || !isFinite(v)) return "–";
+	if (!(e > 0)) return String(+v.toPrecision(5));
+	let digits = Math.max(0, 1 - Math.floor(Math.log10(e)));
+	if (digits > 9) digits = 9;
+	const last = Math.round(e * 10 ** digits);
+	return v.toFixed(digits) + (digits > 0 && e >= 1 ? " ± " + e.toFixed(digits) : digits > 0 ? "(" + last + ")" : " ± " + Math.round(e));
+}
+const short = v => v === null ? "–" : String(+v.toPrecision(4));
+const minus = s => s.replace(/^-/, "−");
+
+// ---------------------------------------------------------------- table view
+function table(parent, head, rows, open) {
+	const box = open ? parent : html("details", null, parent);
+	if (!open) html("summary", "Table", box);
+	const t = html("table", null, html("div", null, box, open ? "" : "scroll"));
+	const h = html("tr", null, html("thead", null, t));
+	for (const c of head) html("th", c, h);
+	const body = html("tbody", null, t);
+	for (const r of rows) {
+		const tr = html("tr", null, body);
+		for (const c of r) {
+			const td = html("td", c && c.text !== undefined ? c.text : c, tr);
+			if (c && c.color) { td.style.color = c.color; td.className = "pull"; }
+		}
+	}
+}
+
+// ---------------------------------------------------------------- charts
+function ticks(lo, hi, count) {
+	const raw = (hi - lo) / count, power = 10 ** Math.floor(Math.log10(raw));
+	const step = [1, 2, 2.5, 5, 10].map(m => m * power).find(s => s >= raw * 0.999);
+	const r = [];
+	for (let i = Math.ceil(lo / step - 1e-9); i * step <= hi + 1e-9 * step; i++) r.push(+(i * step).toPrecision(10));
+	return r;
+}
+const tip = $("tip");
+function showTip(x, y, title, rows) {
+	tip.replaceChildren();
+	html("span", title, tip);
+	for (const r of rows) {
+		const d = html("div", null, tip);
+		if (r.color) html("i", null, d).style.background = r.color;
+		html("b", r.value, d);
+		html("span", r.name, d);
+	}
+	tip.style.display = "block";
+	const w = tip.offsetWidth, h = tip.offsetHeight;
+	tip.style.left = Math.max(4, Math.min(innerWidth - w - 4, x + 14)) + "px";
+	tip.style.top = (y + h + 20 > innerHeight ? y - h - 12 : y + 14) + "px";
+}
+const hideTip = () => tip.style.display = "none";
+
+/* c: title, sub, x and y {label, min, max, log, ticks, format}, legend (default: more than one series),
+   series [{name, color, points [[x, y, error, note]], line, dots, dashed, thin, quiet (no tooltip), label}],
+   refs [{y, text}], table {head, rows} */
+function chart(id, c) {
+	const card = $(id);
+	card.replaceChildren();
+	html("h3", c.title, card);
+	html("p", c.sub, card, "sub");
+	if (c.legend !== false && c.series.length > 1) {
+		const l = html("div", null, card, "legend");
+		for (const s of c.series) {
+			if (s.noLegend) continue;
+			const e = html("span", null, l), k = svg("svg", {viewBox: "0 0 18 10"}, e);
+			if (s.line) svg("path", {d: "M1 5H17", stroke: s.color, "stroke-width": s.thin ? 1.25 : 2, fill: "none", "stroke-dasharray": s.dashed ? "5 3" : ""}, k);
+			if (s.dots) svg("circle", {cx: 9, cy: 5, r: 4, fill: s.color}, k);
+			e.append(s.name);
+		}
+	}
+	const holder = html("div", null, card);
+	const height = c.height || 300;
+	const draw = () => {
+		const width = Math.max(260, holder.clientWidth);
+		const m = {l: 46, r: c.right || 14, t: 20, b: 40};
+		const fx = c.x.log ? Math.log : v => v, fy = c.y.log ? Math.log : v => v;
+		const X = v => m.l + (fx(v) - fx(c.x.min)) / (fx(c.x.max) - fx(c.x.min)) * (width - m.l - m.r);
+		const Y = v => height - m.b - (fy(v) - fy(c.y.min)) / (fy(c.y.max) - fy(c.y.min)) * (height - m.t - m.b);
+		const s = svg("svg", {viewBox: `0 0 ${width} ${height}`, height, role: "img", tabindex: 0, "aria-label": c.title + ". " + c.sub + ". Values are in the table below."});
+		const format = a => a.format || (v => minus(String(v)));
+		for (const t of c.y.ticks || ticks(c.y.min, c.y.max, 5)) {
+			svg("path", {d: `M${m.l} ${Y(t)}H${width - m.r}`, stroke: "var(--grid)"}, s);
+			svg("text", {x: m.l - 8, y: Y(t) + 4, "text-anchor": "end"}, s).textContent = format(c.y)(t);
+		}
+		for (const t of c.x.ticks || ticks(c.x.min, c.x.max, width < 420 ? 4 : 6)) {
+			svg("path", {d: `M${X(t)} ${height - m.b}v4`, stroke: "var(--axis)"}, s);
+			svg("text", {x: X(t), y: height - m.b + 17, "text-anchor": "middle"}, s).textContent = format(c.x)(t);
+		}
+		svg("path", {d: `M${m.l} ${height - m.b}H${width - m.r}`, stroke: "var(--axis)"}, s);
+		svg("text", {x: (m.l + width - m.r) / 2, y: height - 5, "text-anchor": "middle"}, s).textContent = c.x.label;
+		svg("text", {x: 0, y: 8}, s).textContent = c.y.label;
+		for (const r of c.refs || []) {
+			svg("path", {d: `M${m.l} ${Y(r.y)}H${width - m.r}`, stroke: "var(--ink2)", "stroke-width": 1.5, "stroke-dasharray": "6 4"}, s);
+			svg("text", {x: r.left ? m.l + 6 : width - m.r, y: Y(r.y) - 6, "text-anchor": r.left ? "start" : "end"}, s).textContent = r.text;
+		}
+		const clip = "clip-" + id;
+		svg("rect", {x: m.l, y: m.t - 6, width: width - m.l - m.r + 6, height: height - m.t - m.b + 6}, svg("clipPath", {id: clip}, s));
+		const plot = svg("g", {"clip-path": `url(#${clip})`}, s), marks = svg("g", {}, s);
+		const targets = [];
+		for (const q of c.series) {
+			const points = q.points.filter(p => p[1] !== null && isFinite(p[1]) && (!c.y.log || p[1] > 0));
+			if (q.line) svg("path", {d: points.map((p, i) => (i ? "L" : "M") + X(p[0]).toFixed(1) + " " + Y(p[1]).toFixed(1)).join(""), fill: "none", stroke: q.color, "stroke-width": q.thin ? 1.25 : 2, "stroke-linejoin": "round", "stroke-linecap": "round", "stroke-dasharray": q.dashed ? "5 4" : "", opacity: q.opacity || 1}, plot);
+			for (const p of points) {
+				const px = X(p[0]), py = Y(p[1]);
+				if (px < m.l - 1 || px > width - m.r + 7 || py < m.t - 7 || py > height - m.b + 1) continue;
+				if (q.dots) {
+					if (p[2] > 0) svg("path", {d: `M${px} ${Y(c.y.log ? Math.max(p[1] - p[2], c.y.min) : p[1] - p[2])}V${Y(p[1] + p[2])}`, stroke: q.color, "stroke-width": 1.5}, plot);
+					svg("circle", {cx: px, cy: py, r: 4, fill: q.color, stroke: "var(--surface)", "stroke-width": 2, "paint-order": "stroke"}, marks);
+				}
+				if (!q.quiet) targets.push({px, py, p, q});
+			}
+			if (q.label && points.length) {
+				const p = points[points.length - 1];
+				svg("text", {x: Math.min(X(p[0]), width - m.r) + 8, y: Y(p[1]) + 4 + (q.labelShift || 0)}, s).textContent = q.label;
+			}
+		}
+		const cross = svg("path", {stroke: "var(--axis)", visibility: "hidden"}, s), ring = svg("circle", {r: 6, fill: "none", stroke: "var(--ink)", "stroke-width": 1.5, visibility: "hidden"}, s);
+		const hide = () => { hideTip(); cross.setAttribute("visibility", "hidden"); ring.setAttribute("visibility", "hidden"); };
+		const show = t => {
+			cross.setAttribute("d", `M${t.px} ${m.t}V${height - m.b}`);
+			ring.setAttribute("cx", t.px);
+			ring.setAttribute("cy", t.py);
+			cross.setAttribute("visibility", "visible");
+			ring.setAttribute("visibility", "visible");
+			const same = c.shared ? targets.filter(o => o.p[0] === t.p[0]) : [t];
+			const box = s.getBoundingClientRect(), k = box.width / width;
+			showTip(box.left + t.px * k, box.top + t.py * k, (c.x.name || c.x.label) + " = " + short(t.p[0]) + (t.p[3] ? ", " + t.p[3] : ""),
+				same.map(o => ({color: o.q.color, value: minus(o.p[2] ? withError(o.p[1], o.p[2]) : short(o.p[1])), name: o.q.name})));
+		};
+		s.addEventListener("pointermove", e => {
+			const box = s.getBoundingClientRect(), k = width / box.width;
+			const mx = (e.clientX - box.left) * k, my = (e.clientY - box.top) * k;
+			let best = null, distance = 60 * 60;
+			for (const t of targets) {
+				const d = (t.px - mx) ** 2 + (t.py - my) ** 2;
+				if (d < distance) { distance = d; best = t; }
+			}
+			if (best) show(best); else hide();
+		});
+		s.addEventListener("pointerleave", hide);
+		s.addEventListener("blur", hide);
+		let current = -1;
+		s.addEventListener("keydown", e => {
+			const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+			if (!step || !targets.length) return;
+			e.preventDefault();
+			current = (current + step + targets.length) % targets.length;
+			show(targets[current]);
+		});
+		holder.replaceChildren(s);
+	};
+	draw();
+	let last = holder.clientWidth;
+	new ResizeObserver(() => { if (holder.clientWidth !== last) { last = holder.clientWidth; draw(); } }).observe(holder);
+	if (c.table) table(card, c.table.head, c.table.rows);
+}
+
+// ---------------------------------------------------------------- the page
+const D = DATA;
+const flows = D.flow, finest = flows[flows.length - 1];
+const color = i => `var(--b${i})`;
+const FLOW_RATIO = 0.943; // sqrt(8 t0) / r0, Luescher
+// linear interpolation of the energy at flow time t
+function energyAt(f, t) {
+	const step = f.t[1], i = Math.floor(t / step + 1e-9);
+	if (i + 1 >= f.t.length) return i < f.t.length && Math.abs(t - f.t[i]) < 1e-6 ? f.energy[i] : [null, null];
+	const w = t / step - i;
+	return [f.energy[i][0] * (1 - w) + f.energy[i + 1][0] * w, f.energy[i][1] * (1 - w) + f.energy[i + 1][1] * w];
+}
+
+$("intro").textContent = `A Monte Carlo simulation of SU(3) gauge theory, the theory of the strong force without quarks. Space and time are a grid of ${D.L}⁴ points, or ${D.L}³ × ${D.Nt} at finite temperature. The program knows only the action of the field and one number, the bare coupling β. Everything below was computed from that on “${D.device}” in ${Math.round(D.seconds / 60) || "less than 1"} minutes.`;
+
+// ---- comparison
+const checks = [];
+function check(name, own, reference, source) {
+	if (!reference || own[0] === null) return;
+	checks.push({name, own, reference, source, pull: (own[0] - reference[0]) / Math.hypot(own[1], reference[1])});
+}
+for (const z of D.zero) check(`Plaquette, ${D.L}⁴, β = ${z.beta.toFixed(2)}`, z.plaquette, z.boyd, "Boyd et al. 1996");
+for (const h of D.hot) {
+	check(`Spatial plaquette, ${D.L}³×${D.Nt}, β = ${h.beta.toFixed(2)}`, h.spatial, h.boydSpatial, "Boyd et al. 1996");
+	check(`Temporal plaquette, ${D.L}³×${D.Nt}, β = ${h.beta.toFixed(2)}`, h.temporal, h.boydTemporal, "Boyd et al. 1996");
+}
+for (const f of flows) check(`Flow scale t₀/a², β = ${f.beta.toFixed(2)}`, f.t0, f.luscher || f.luescher, "Lüscher 2010");
+for (const f of flows) check(`Sommer scale r₀/a, β = ${f.beta.toFixed(2)}`, f.potential.r0, [1 / f.a, 0.005 / f.a], "Necco, Sommer 2001");
+table($("checks"), ["Quantity", "This run", "Published", "Source", "Deviation"], checks.map(c => [c.name, withError(...c.own), withError(...c.reference), c.source,
+	{text: (Math.abs(c.pull) <= 3 ? "✓ " : "! ") + minus(c.pull.toFixed(1)) + " σ", color: Math.abs(c.pull) <= 3 ? "var(--good)" : "var(--bad)"}]), true);
+
+// ---- tiles
+function tile(label, value, note) {
+	const t = html("div", null, $("tiles"), "card tile");
+	html("div", label, t, "label");
+	html("div", value, t, "value");
+	html("div", note, t, "note");
+}
+{
+	const f = flows.find(f => f.luescher), six = D.zero.find(z => z.beta === 6), last = D.thermo[D.thermo.length - 1];
+	const good = checks.filter(c => Math.abs(c.pull) <= 3).length;
+	tile("Average plaquette at β = 6", withError(...six.plaquette), `Boyd et al.: ${withError(...six.boyd)}`);
+	tile(`Flow scale t₀/a² at β = ${f.beta}`, withError(...f.t0), `Lüscher: ${withError(...f.luescher)}`);
+	tile(`Energy density ε/T⁴ at ${last.T.toFixed(1)} Tc`, withError(...last.energy), `from Boyd et al.: ${withError(...D.thermoBoyd[D.thermoBoyd.length - 1].energy)}`);
+	tile("Agree with published values", `${good} of ${checks.length}`, "within 3 standard errors");
+}
+
+// ---- maps
+{
+	const snap = D.snapshot, L = D.L;
+	const style = () => getComputedStyle(document.documentElement);
+	const hex = h => [1, 3, 5].map(i => parseInt(h.trim().slice(i, i + 2), 16));
+	const mix = (stops, t) => {
+		const p = Math.max(0, Math.min(1, t)) * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(p)), w = p - i;
+		return stops[i].map((v, k) => v * (1 - w) + stops[i + 1][k] * w);
+	};
+	const dark = () => style().colorScheme.includes("dark");
+	const ramps = () => dark()
+		? {energy: ["#191919", "#0e3d7e", "#2370cd", "#6aabf1", "#cce3fd"], charge: ["#6aabf1", "#2370cd", "#383838", "#dc3c3d", "#f29a9a"]}
+		: {energy: ["#ffffff", "#cce3fd", "#6aabf1", "#2370cd", "#0e3d7e"], charge: ["#0f4a96", "#519ced", "#efefef", "#eb6263", "#a01f20"]};
+	const draw = () => {
+		const quantity = document.querySelector("input[name=quantity]:checked").value, z = +$("slice").value;
+		$("sliceOut").textContent = z;
+		$("maps").replaceChildren();
+		const colors = ramps()[quantity], stops = colors.map(hex);
+		snap.times.forEach((t, n) => {
+			const field = snap[quantity][n], box = html("div", null, $("maps"));
+			html("h3", t === 0 ? "t = 0, not smoothed" : `t = ${t} a²`, box);
+			html("p", t === 0 ? "\u00a0" : `radius ${(Math.sqrt(8 * t) * snap.a * 0.5).toFixed(2)} fm`, box, "sub");
+			const canvas = html("canvas", null, box);
+			canvas.width = canvas.height = L;
+			canvas.setAttribute("role", "img");
+			canvas.setAttribute("aria-label", `${quantity} density at flow time ${t}, slice ${z}`);
+			const context = canvas.getContext("2d"), image = context.createImageData(L, L);
+			// one scale for all slices of a flow time, so that slices can be compared
+			for (let i = 0; i < L * L; i++) {
+				const v = field.data[z * L * L + i] / 999;
+				const c = mix(stops, quantity === "energy" ? v : 0.5 + 0.5 * v);
+				image.data.set([c[0], c[1], c[2], 255], 4 * i);
+			}
+			context.putImageData(image, 0, 0);
+			canvas.addEventListener("pointermove", e => {
+				const r = canvas.getBoundingClientRect();
+				const x = Math.min(L - 1, Math.floor((e.clientX - r.left) / r.width * L)), y = Math.min(L - 1, Math.floor((e.clientY - r.top) / r.height * L));
+				if (x < 0 || y < 0) return;
+				showTip(e.clientX, e.clientY, `x = ${x}, y = ${y}, z = ${z}`, [{value: minus(short(field.data[z * L * L + y * L + x] / 999 * field.scale)) + " a⁻⁴", name: quantity === "energy" ? "energy density" : "charge density"}]);
+			});
+			canvas.addEventListener("pointerleave", hideTip);
+			html("div", null, box, "ramp").style.background = `linear-gradient(90deg, ${colors.join(",")})`;
+			const ends = html("div", null, box, "ends");
+			html("span", quantity === "energy" ? "0" : minus((-field.scale).toPrecision(2)), ends);
+			html("span", field.scale.toPrecision(2) + " a⁻⁴", ends);
+		});
+		$("mapNote").textContent = `β = ${snap.beta}, a = ${(snap.a * 0.5).toFixed(3)} fm (with r₀ = 0.5 fm), box of ${(snap.a * 0.5 * L).toFixed(1)} fm. The color scale of each picture ends at its own maximum over all slices, the values fall quickly with the flow time.`;
+	};
+	if (snap) {
+		$("mapControls").addEventListener("input", draw);
+		matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+		new MutationObserver(draw).observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
+		draw();
+	}
+}
+
+// ---- energy density and flow
+{
+	const usable = flows.map((f, i) => ({f, i})).filter(o => o.f.t0[0] !== null);
+	const at = r => usable.map(({f}) => {
+		const e = energyAt(f, r * f.t0[0]), s = f.t0[0] ** 2;
+		return [f.a, e[0] === null ? null : e[0] * s, e[1] * s, "β = " + f.beta];
+	});
+	const series = [["t = 0, no flow", 0, "var(--c2)"], ["t = t₀/2", 0.5, "var(--c1)"], ["t = t₀", 1, "var(--c3)"]].map(([name, r, c]) => ({name, color: c, points: at(r).sort((a, b) => a[0] - b[0]), line: true, dots: true}));
+	chart("divergence", {
+		title: "Only the smoothed energy density has a continuum limit", sub: "t₀²⟨E⟩ against the lattice spacing. The continuum is at the left edge. The value at t₀ is 0.3 by definition",
+		x: {label: "lattice spacing a / r₀", min: 0, max: 0.4, name: "a / r₀"}, y: {label: "t₀² ⟨E(t)⟩, logarithmic", min: 0.1, max: 1000, log: true, ticks: [0.1, 1, 10, 100, 1000]},
+		series, shared: true,
+		table: {head: ["β", "a / r₀", ...series.map(s => s.name)], rows: usable.map(({f}, k) => [f.beta.toFixed(2), short(f.a), ...[0, 0.5, 1].map(r => { const p = at(r)[k]; return withError(p[1], p[2]); })])}
+	});
+	chart("flow", {
+		title: "The energy density of all lattices is one curve", sub: "Dimensionless energy density t²⟨E⟩ as a function of the flow time. t₀ is defined by the value 0.3",
+		x: {label: "flow time t / t₀", min: 0, max: 1.5}, y: {label: "t² ⟨E⟩", min: 0, max: 0.5},
+		refs: [{y: 0.3, text: "0.3, defines t₀", left: true}],
+		series: usable.map(({f, i}) => ({name: "β = " + f.beta.toFixed(2), color: color(i), line: true, points: f.t.map((t, k) => [t / f.t0[0], t * t * f.energy[k][0], t * t * f.energy[k][1]])})),
+		table: {head: ["t / t₀", ...usable.map(o => "β = " + o.f.beta.toFixed(2))], rows: [0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.25, 1.45].map(r => [r, ...usable.map(({f}) => { const t = r * f.t0[0], e = energyAt(f, t); return e[0] === null ? "–" : withError(t * t * e[0], t * t * e[1]); })])}
+	});
+
+	// ---- running coupling, only where the smoothing radius is larger than about two lattice spacings
+	const running = usable.filter(o => o.f.beta >= 5.8).map(({f, i}) => ({
+		name: "β = " + f.beta.toFixed(2), color: color(i), line: true,
+		points: f.t.map((t, k) => [Math.sqrt(f.t0[0] / t), 4 * Math.PI / 3 * t * t * f.energy[k][0], 4 * Math.PI / 3 * t * t * f.energy[k][1]]).filter((p, k) => f.t[k] >= 0.6)
+	}));
+	chart("coupling", {
+		title: "The coupling runs", sub: "Coupling of the gradient flow against the energy scale, for flow times t ≥ 0.6 a²",
+		x: {label: "energy scale μ √(8t₀), logarithmic", name: "μ √(8t₀)", min: 0.8, max: 6, log: true, ticks: [0.8, 1, 1.5, 2, 3, 4, 6]}, y: {label: "α(μ)", min: 0, max: 1.6},
+		series: [...running, {name: "perturbation theory (4 loops, Λ from Dalla Brida, Ramos)", color: "var(--ink2)", line: true, dashed: true, points: D.perturbative}],
+		table: {head: ["μ √(8t₀)", ...usable.filter(o => o.f.beta >= 5.8).map(o => "β = " + o.f.beta.toFixed(2)), "perturbation theory"], rows: [1, 1.25, 1.5, 1.75, 2, 2.25].map(x => [x, ...usable.filter(o => o.f.beta >= 5.8).map(({f}) => {
+			const t = f.t0[0] / x / x, e = energyAt(f, t);
+			return t < 0.6 || e[0] === null ? "–" : withError(4 * Math.PI / 3 * t * t * e[0], 4 * Math.PI / 3 * t * t * e[1]);
+		}), (p => p ? p[1].toFixed(3) : "–")(D.perturbative.find(p => p[0] >= x * 0.999 && x >= 1.5))])}
+	});
+
+	const potential = flows.map(f => [f.beta, f.potential.r0[0] === null ? null : 1 / f.potential.r0[0], f.potential.r0[1] / f.potential.r0[0] ** 2]);
+	const flow = usable.map(({f}) => [f.beta, FLOW_RATIO / Math.sqrt(8 * f.t0[0]), FLOW_RATIO / Math.sqrt(8 * f.t0[0]) * f.t0[1] / f.t0[0] / 2]);
+	const anchor = finest.a;
+	chart("spacing", {
+		title: "The bare coupling sets the lattice spacing", sub: "Lattice spacing against β = 6/g². The two loop curve is fixed at the finest lattice",
+		x: {label: "β = 6 / g²", min: 5.65, max: 6.25, name: "β"}, y: {label: "a / r₀, logarithmic", min: 0.1, max: 0.5, log: true, ticks: [0.1, 0.15, 0.2, 0.3, 0.4, 0.5]},
+		series: [
+			{name: "from the quark potential", color: "var(--c1)", dots: true, points: potential},
+			{name: "from the flow scale t₀", color: "var(--c2)", dots: true, points: flow},
+			{name: "Necco, Sommer 2001", color: "var(--c1)", line: true, thin: true, quiet: true, points: D.neccoSommer},
+			{name: "two loop perturbation theory", color: "var(--ink2)", line: true, dashed: true, quiet: true, points: D.twoLoop.map(p => [p[0], p[1] * anchor])}],
+		table: {head: ["β", "a/r₀ potential", "a/r₀ flow", "a/r₀ Necco, Sommer", "t₀/a² clover", "t₀/a² plaquette"], rows: flows.map((f, i) => [f.beta.toFixed(2), withError(potential[i][1], potential[i][2]), ...(o => o ? [withError(o[1], o[2])] : ["–"])(flow.find(p => p[0] === f.beta)), f.a.toFixed(4), withError(...f.t0), withError(...f.t0plaquette)])}
+	});
+}
+
+// ---- potential
+{
+	const list = flows.map((f, i) => ({f, i, p: f.potential})).filter(o => o.p.r0[0] !== null);
+	const value = (p, r) => p.fit[0] - p.fit[1] / r + p.fit[2] * r;
+	const best = list[list.length - 1], curve = [];
+	for (let x = 0.2; x <= 2.6; x += 0.05) { const r0 = best.p.r0[0]; curve.push([x, (value(best.p, x * r0) - value(best.p, r0)) * r0]); }
+	chart("potential", {
+		title: "The potential rises linearly", sub: "Points of all lattices, and the fit V = c − e/r + σr to the finest one", height: 360,
+		x: {label: "distance r / r₀", min: 0, max: 2.6}, y: {label: "(V(r) − V(r₀)) r₀", min: -4, max: 3.5},
+		series: [...list.map(({f, i, p}) => ({name: "β = " + f.beta.toFixed(2), color: color(i), dots: true, points: p.v.map(v => [v[0] / p.r0[0], (v[1] - value(p, p.r0[0])) * p.r0[0], v[2] * p.r0[0]])})),
+			{name: "fit", color: "var(--ink2)", line: true, thin: true, quiet: true, points: curve}],
+		table: {head: ["β", "r₀/a", "string tension σa²", "√σ r₀", "from loops with T/a"], rows: list.map(({f, p}) => [f.beta.toFixed(2), withError(...p.r0), withError(...p.tension), p.tension[0] > 0 ? (Math.sqrt(p.tension[0]) * p.r0[0]).toFixed(3) : "–", p.time + ", " + (p.time + 1)])}
+	});
+}
+
+// ---- thermodynamics
+{
+	const quantities = [["energy density ε/T⁴", "energy", 1, "var(--c1)"], ["3 × pressure 3p/T⁴", "pressure", 3, "var(--c2)"], ["trace anomaly (ε − 3p)/T⁴", "anomaly", 1, "var(--c3)"]];
+	const points = (rows, key, factor) => rows.map(r => [r.T, r[key][0] * factor, r[key][1] * factor, "β = " + r.beta.toFixed(2)]);
+	const ideal = 8 * Math.PI ** 2 / 15, high = Math.max(...D.thermo.concat(D.thermoBoyd).map(t => t.energy[0] + t.energy[1]), 7);
+	chart("thermo", {
+		title: "The gluon gas forms at the critical temperature", sub: `Points: this run, ${D.L}³ × ${D.Nt}. Thin lines: from the plaquettes of Boyd et al.`, height: 360, shared: true,
+		x: {label: "temperature T / Tc", min: 0.8, max: 3.5}, y: {label: "in units of T⁴", min: -1, max: Math.ceil(high)},
+		refs: [{y: ideal, text: "ideal gas in the continuum 5.26", left: true}],
+		series: [...quantities.map(([name, key, factor, c]) => ({name, color: c, line: true, dots: true, points: points(D.thermo, key, factor)})),
+			...quantities.map(([name, key, factor, c]) => ({name: name + ", Boyd", color: c, line: true, thin: true, quiet: true, noLegend: true, points: points(D.thermoBoyd, key, factor)}))],
+		table: {head: ["β", "T/Tc", "ε/T⁴", "3p/T⁴", "(ε − 3p)/T⁴", "ε/T⁴ Boyd", "3p/T⁴ Boyd"], rows: D.thermo.map((t, i) => { const b = D.thermoBoyd[i]; return [t.beta.toFixed(2), t.T.toFixed(3), withError(...t.energy), withError(3 * t.pressure[0], 3 * t.pressure[1]), withError(...t.anomaly), withError(...b.energy), withError(3 * b.pressure[0], 3 * b.pressure[1])]; })}
+	});
+	chart("polyakov", {
+		title: "The Polyakov loop signals deconfinement", sub: "Average size of the loop per configuration. It is small while quarks are confined", height: 360,
+		x: {label: "temperature T / Tc", min: 0.8, max: 3.5}, y: {label: "⟨|L|⟩", min: 0, max: 0.6},
+		series: [{name: "Polyakov loop", color: "var(--c1)", line: true, dots: true, points: D.hot.map(h => [h.T, h.loop[0], h.loop[1], "β = " + h.beta.toFixed(2)])}],
+		table: {head: ["β", "T/Tc", "⟨|L|⟩", "susceptibility", "autocorrelation (updates)"], rows: D.hot.map(h => [h.beta.toFixed(2), h.T.toFixed(3), withError(...h.loop), short(h.susceptibility), h.loopTau.toFixed(1)])}
+	});
+	const closest = b => D.hot.reduce((a, h) => Math.abs(h.beta - b) < Math.abs(a.beta - b) ? h : a);
+	for (const h of [closest(5.67), closest(5.69), closest(5.71), closest(5.9)]) {
+		const box = html("div", null, $("scatter"));
+		html("h3", `T = ${h.T.toFixed(2)} Tc`, box);
+		html("p", "β = " + h.beta.toFixed(2), box, "sub");
+		const size = 200, range = 0.42, s = svg("svg", {viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": `Polyakov loop at T = ${h.T.toFixed(2)} Tc`}, box);
+		const P = v => size / 2 + v / range * size / 2;
+		svg("path", {d: `M0 ${size / 2}H${size}M${size / 2} 0V${size}`, stroke: "var(--grid)"}, s);
+		svg("text", {x: size, y: size / 2 - 5, "text-anchor": "end"}, s).textContent = "Re L";
+		svg("text", {x: size / 2 + 5, y: 10}, s).textContent = "Im L";
+		for (const [re, im] of h.points) svg("circle", {cx: P(re).toFixed(1), cy: P(-im).toFixed(1), r: 2, fill: "var(--c1)", opacity: 0.45}, s);
+	}
+}
+
+// ---- topology
+{
+	const f = flows.find(f => f.beta === 6.05) || finest;
+	let extreme = 2;
+	for (const c of f.chargeFlow) for (const q of c.slice(4)) extreme = Math.max(extreme, Math.ceil(Math.abs(q)));
+	const whole = [];
+	for (let q = -extreme; q <= extreme; q += extreme > 6 ? 2 : 1) whole.push(q);
+	chart("topology", {
+		title: "Smoothing makes the charge a whole number", sub: `${f.chargeFlow.length} configurations at β = ${f.beta}`, legend: false,
+		x: {label: "flow time t / a²", min: 0, max: f.t[f.t.length - 1]}, y: {label: "topological charge Q", min: -extreme, max: extreme, ticks: whole},
+		series: f.chargeFlow.map((c, i) => ({name: "configuration " + (i + 1), color: "var(--c1)", line: true, thin: true, opacity: 0.8, points: c.map((q, k) => [f.t[k], q])})),
+		table: {head: ["Configuration", "Q at t = 0", "Q at the end"], rows: f.chargeFlow.map((c, i) => [i + 1, minus(c[0].toFixed(2)), minus(c[c.length - 1].toFixed(2))])}
+	});
+	const volume = D.L ** 4;
+	const rows = flows.filter(f => f.t0[0] !== null).map(f => [f.beta, f.charge2[0] * f.t0[0] ** 2 / volume, f.charge2[1] * f.t0[0] ** 2 / volume, f]);
+	chart("susceptibility", {
+		title: "Size of the topological fluctuations", sub: "Topological susceptibility ⟨Q²⟩ / V in units of t₀⁻². The charge changes slowly on fine lattices, so these errors are underestimated", legend: false,
+		x: {label: "β = 6 / g²", name: "β", min: 5.65, max: 6.25}, y: {label: "t₀² χ × 1000", min: 0, max: Math.max(1.2, Math.ceil(Math.max(...rows.map(r => 1000 * (r[1] + r[2])))))},
+		series: [{name: "t₀² χ × 1000", color: "var(--c1)", dots: true, points: rows.map(r => [r[0], 1000 * r[1], 1000 * r[2]])}],
+		table: {head: ["β", "⟨Q²⟩", "t₀² χ × 1000", "configurations"], rows: rows.map(r => [r[0].toFixed(2), withError(...r[3].charge2), withError(1000 * r[1], 1000 * r[2]), r[3].configs])}
+	});
+}
+$("footer").textContent = `Preset “${D.preset}”, random seed ${D.seed}. Errors are statistical only. Sources: Boyd et al., hep-lat/9602007 · Lüscher, arXiv:1006.4518 · Necco, Sommer, hep-lat/0108008 · Dalla Brida, Ramos, arXiv:1905.05147. The method is described in README.md next to the program.`;
+</script>
+</body>
+</html>

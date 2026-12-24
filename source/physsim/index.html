@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Physics Tank</title>
+<style>
+	:root {
+		--ink: #1d2733;
+		--soft: #5b6876;
+		--panel: #f5f6f4ee;
+		--line: #1d273322;
+		--accent: #d8431f;
+		--font: "Inter", "Segoe UI", system-ui, sans-serif;
+	}
+	* { box-sizing: border-box; }
+	html, body { margin: 0; height: 100%; overflow: hidden; background: #b9c3cc; color: var(--ink); font: 14px/1.35 var(--font); }
+	canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+	button, input, select { font: inherit; color: inherit; }
+	button { border: 0; background: none; cursor: pointer; text-align: left; }
+	:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+	.panel { position: fixed; background: var(--panel); border-radius: 10px; box-shadow: 0 1px 2px #0003, 0 8px 24px #0002; user-select: none; }
+	#scenes { left: 14px; top: 14px; width: 186px; max-height: calc(100vh - 28px); overflow-y: auto; padding: 14px 8px 10px; scrollbar-width: thin; }
+	#scenes h1 { margin: 0 8px 4px; font-size: 19px; line-height: 1.2; letter-spacing: -0.01em; }
+	#scenes h2 { margin: 12px 8px 3px; font-size: 12px; font-weight: 600; color: var(--soft); }
+	#scenes button { display: block; width: 100%; padding: 5px 8px; border-radius: 6px; }
+	#scenes button:hover { background: #1d273312; }
+	#scenes button[aria-current=true] { background: var(--ink); color: #fff; }
+	#tools { left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; gap: 3px; padding: 5px; }
+	#tools button { padding: 8px 13px; border-radius: 7px; white-space: nowrap; }
+	#tools button:hover { background: #1d273312; }
+	#tools button[aria-pressed=true] { background: var(--accent); color: #fff; }
+	#tools kbd { font: inherit; font-size: 12px; opacity: 0.6; margin-right: 5px; }
+	#tools select { border: 1px solid var(--line); border-radius: 6px; background: #fff8; padding: 0 4px; }
+	#hint { left: 50%; bottom: 72px; transform: translateX(-50%); padding: 6px 14px; pointer-events: none; transition: opacity 0.6s; }
+	#hint.gone { opacity: 0; }
+	#settings { right: 14px; top: 14px; width: 214px; padding: 12px 14px; }
+	#settings label { display: grid; grid-template-columns: 1fr auto; margin-top: 8px; }
+	#settings label:first-of-type { margin-top: 10px; }
+	#settings output { font-variant-numeric: tabular-nums; color: var(--soft); }
+	#settings input { grid-column: 1 / 3; width: 100%; margin: 3px 0 0; accent-color: var(--accent); }
+	.row { display: flex; gap: 4px; }
+	.row button { flex: 1; padding: 6px 4px; border-radius: 6px; background: #1d273312; text-align: center; }
+	.row button:hover { background: #1d273322; }
+	dl { display: grid; grid-template-columns: 1fr auto; gap: 1px 8px; margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+	dt { color: var(--soft); }
+	dd { margin: 0; text-align: right; }
+	#error { position: fixed; inset: auto 0 0 0; padding: 12px; background: #600; color: #fff; white-space: pre-wrap; }
+	[hidden] { display: none !important; }
+	@media (max-width: 760px) { #settings { display: none; } #tools kbd { display: none; } #tools button { padding: 8px; } #scenes { width: 150px; } }
+	@media (prefers-reduced-motion: reduce) { #hint { transition: none; } }
+</style>
+<body>
+<nav id="scenes" class="panel"><h1>Physics Tank</h1></nav>
+<section id="settings" class="panel" aria-label="Settings">
+	<div class="row">
+		<button id="pause">Pause</button>
+		<button id="step" title="One step of 1/60 s">Step</button>
+		<button id="reset">Reset</button>
+	</div>
+	<div id="sliders"></div>
+	<dl id="stats"></dl>
+</section>
+<div id="tools" class="panel" role="toolbar" aria-label="Tools"></div>
+<div id="hint" class="panel" aria-live="polite"></div>
+<div id="error" hidden></div>
+<script src="main.wasm.js"></script>
+<script>
+	var memory;
+	var exports;
+	var gl;
+	var glCanvas;
+	const element = id => document.getElementById(id);
+	function showError(e) {
+		const box = element("error");
+		box.hidden = false;
+		box.textContent += e + "\n";
+	}
+	window.addEventListener("error", e => showError(e.message));
+	window.addEventListener("unhandledrejection", e => showError(e.reason));
+
+	// ---- user interface ---------------------------------------------------------------
+
+	// same order as enum Tool in game.d
+	const tools = [
+		["Hand", "Drag things. Drag the background to look around."],
+		["Throw", "Hold to throw heavy balls."],
+		["Add", "Hold to add shapes where you point."],
+		["Jelly", "Click to add soft things where you point."],
+		["Hose", "Hold to pour water where you point."],
+		["Blast", "Click to set off an explosion."],
+	];
+	// value sent as kind with the tool "Add", same order as enum ShapeKind in shapes.d
+	const shapes = ["Ball", "Box", "Cylinder", "Octahedron", "Icosahedron"];
+	// same order as enum Parameter in main.d: name, min, max, step, start, format
+	const parameters = [
+		["Gravity", 0, 20, 0.1, 9.8, v => v.toFixed(1) + " m/s²"],
+		["Speed", 0.05, 1, 0.05, 1, v => Math.round(v * 100) + " %"],
+		["Solver iterations", 2, 30, 1, 10, v => v],
+	];
+	let scene = 0, tool = 0, paused = false, hintTimer = 0;
+	const hints = [], sceneButtons = [], toolButtons = [];
+	let lastGroup = "";
+	function showHint(text) {
+		element("hint").textContent = text;
+		element("hint").classList.remove("gone");
+		clearTimeout(hintTimer);
+		hintTimer = setTimeout(() => element("hint").classList.add("gone"), 5000);
+	}
+	const shapeSelect = document.createElement("select");
+	shapeSelect.setAttribute("aria-label", "Shape to add");
+	shapes.forEach((name, i) => {
+		const option = document.createElement("option");
+		option.value = i;
+		option.textContent = name;
+		shapeSelect.append(option);
+	});
+	shapeSelect.value = 1;
+	shapeSelect.addEventListener("change", () => { selectTool(2); shapeSelect.blur(); });
+	function selectTool(i) {
+		tool = i;
+		toolButtons.forEach((b, k) => b.setAttribute("aria-pressed", k == i));
+		exports.setTool(i, Number(shapeSelect.value));
+		showHint(tools[i][1]);
+	}
+	tools.forEach(([name], i) => {
+		const b = document.createElement("button");
+		const key = document.createElement("kbd");
+		key.textContent = i + 1;
+		b.append(key, name);
+		b.addEventListener("click", () => selectTool(i));
+		b.setAttribute("aria-pressed", i == 0);
+		toolButtons.push(b);
+		element("tools").append(b);
+		if (name == "Add") element("tools").append(shapeSelect);
+	});
+	parameters.forEach(([name, min, max, step, start, format], i) => {
+		const label = document.createElement("label"), output = document.createElement("output"), input = document.createElement("input");
+		Object.assign(input, { type: "range", min, max, step, value: start });
+		output.textContent = format(start);
+		input.addEventListener("input", () => {
+			output.textContent = format(Number(input.value));
+			exports.setParameter(i, Number(input.value));
+		});
+		input.addEventListener("change", () => input.blur());
+		label.append(name, output, input);
+		element("sliders").append(label);
+	});
+	function setPaused(value) {
+		paused = value;
+		element("pause").textContent = paused ? "Continue" : "Pause";
+		exports.setPaused(paused ? 1 : 0);
+	}
+	function step() {
+		if (!paused) setPaused(true);
+		exports.singleStep();
+	}
+	element("pause").addEventListener("click", () => setPaused(!paused));
+	element("step").addEventListener("click", step);
+	element("reset").addEventListener("click", () => exports.loadScene(scene));
+	const statValues = {};
+	function setStat(name, value) {
+		if (!statValues[name]) {
+			const dt = document.createElement("dt"), dd = document.createElement("dd");
+			dt.textContent = name;
+			element("stats").append(dt, dd);
+			statValues[name] = dd;
+		}
+		statValues[name].textContent = value;
+	}
+
+	// ---- input ---------------------------------------------------------------------------
+
+	// D registers the keys it cares about as (id, KeyboardEvent.code)
+	const keyIds = new Map();
+	const keyState = new Uint8Array(256);
+	window.addEventListener("keydown", e => {
+		if (e.ctrlKey || e.metaKey || e.altKey) return;
+		const id = keyIds.get(e.code);
+		if (id !== undefined) keyState[id] = 1;
+		if (e.repeat || !exports) return;
+		const typing = e.target.tagName == "BUTTON" || e.target.tagName == "SELECT";
+		if (e.code == "Space" && !typing) { setPaused(!paused); e.preventDefault(); }
+		else if (e.code == "KeyN") step();
+		else if (e.code == "KeyR") exports.loadScene(scene);
+		else if (/^Digit[1-9]$/.test(e.code) && tools[e.code[5] - 1]) selectTool(e.code[5] - 1);
+	});
+	window.addEventListener("keyup", e => {
+		const id = keyIds.get(e.code);
+		if (id !== undefined) keyState[id] = 0;
+	});
+	// a key released while the window is unfocused never sends keyup
+	window.addEventListener("blur", () => keyState.fill(0));
+	function addMouse(canvas) {
+		const move = e => exports.pointerMove(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2);
+		canvas.addEventListener("contextmenu", e => e.preventDefault());
+		canvas.addEventListener("pointerdown", e => {
+			if (document.activeElement) document.activeElement.blur();
+			canvas.setPointerCapture(e.pointerId);
+			move(e);
+			// 0 = tool, 1 = look around, 2 = move the camera
+			exports.pointerDown(e.button == 0 ? 0 : e.button == 2 ? (e.shiftKey ? 2 : 1) : 2);
+			e.preventDefault();
+		});
+		canvas.addEventListener("pointermove", move);
+		const up = e => exports.pointerUp(e.button == 0 ? 0 : 1);
+		canvas.addEventListener("pointerup", up);
+		canvas.addEventListener("pointercancel", () => exports.pointerUp(0));
+		canvas.addEventListener("wheel", e => { exports.wheel(Math.sign(e.deltaY)); e.preventDefault(); }, { passive: false });
+	}
+
+	// ---- webgl -----------------------------------------------------------------------------
+
+	const glObjects = [null]; // handle 0 = invalid
+	const glHold = o => glObjects.push(o) - 1;
+	const decode = (len, ptr) => new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len));
+	// views into wasm memory, created per call because they are invalid after the memory grows
+	const floats = (ptr, len) => new Float32Array(memory.buffer, ptr, len);
+	function compileShader(type, code) {
+		const shader = gl.createShader(type);
+		gl.shaderSource(shader, code.trim());
+		gl.compileShader(shader);
+		if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(shader) + code.slice(0, 200);
+		return shader;
+	}
+	function resize() {
+		// not more than about full hd, the water is drawn in many passes
+		const scale = Math.min(devicePixelRatio, Math.sqrt(2.6e6 / (innerWidth * innerHeight)));
+		glCanvas.width = Math.round(innerWidth * scale);
+		glCanvas.height = Math.round(innerHeight * scale);
+	}
+	function newTexture(format, width, height) {
+		const t = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_2D, t);
+		gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height);
+		const filter = format == gl.RGBA16F ? gl.LINEAR : gl.NEAREST;
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+		return t;
+	}
+	function checkFramebuffer() {
+		const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+		if (status != gl.FRAMEBUFFER_COMPLETE) throw "Framebuffer is not complete: 0x" + status.toString(16);
+	}
+
+	const env = {
+		getMemorySize: () => memory.buffer.byteLength,
+		growMemory: by => {
+			memory.grow(Math.ceil(by / 65536));
+			return memory.buffer.byteLength;
+		},
+		logString: (len, ptr) => console.log(decode(len, ptr)),
+		logInt: v => console.log(v),
+		logDouble: v => console.log(v),
+		getTime: () => Date.now(),
+		preciseTime: () => performance.now() / 1000,
+		// the bridge of webassembly.d is only used for failed asserts, whose code reads its arguments as $0, $1, ...
+		acquire: (returnType, moduleLen, modulePtr, codeLen, codePtr, argsLen, argsPtr) => {
+			const a = new Uint32Array(memory.buffer, argsPtr, argsLen * 3), args = [];
+			for (let i = 0; i < argsLen; i++) args.push(a[i * 3] == 1 ? decode(a[i * 3 + 2], a[i * 3 + 1]) : a[i * 3 + 1]);
+			console.error("assert:", ...args);
+			return 0;
+		},
+		retain: () => {},
+		release: () => {},
+		abort: () => { throw new Error("aborted"); },
+		// exceptions are never thrown, the imports are only there for the cleanup code of destructors
+		__cpp_exception: new WebAssembly.Tag({ parameters: ["i32"] }),
+		_Unwind_CallPersonality: () => 0,
+		_d_eh_enter_catch: () => 0,
+		_Unwind_Resume: () => {},
+		startLoop: () => {
+			const tick = () => {
+				exports.frame();
+				requestAnimationFrame(tick);
+			};
+			requestAnimationFrame(tick);
+		},
+		memcmp: (a, b, n) => {
+			const x = new Uint8Array(memory.buffer, a, n), y = new Uint8Array(memory.buffer, b, n);
+			for (let i = 0; i < n; i++) if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+			return 0;
+		},
+		sin: Math.sin,
+		cos: Math.cos,
+		registerKey: (id, len, ptr) => { keyIds.set(decode(len, ptr), id); },
+		keyDown: id => keyState[id],
+
+		uiAddScene: (index, nameLen, namePtr, groupLen, groupPtr, hintLen, hintPtr) => {
+			const group = decode(groupLen, groupPtr);
+			if (group != lastGroup) {
+				const h = document.createElement("h2");
+				h.textContent = lastGroup = group;
+				element("scenes").append(h);
+			}
+			const b = document.createElement("button");
+			b.textContent = decode(nameLen, namePtr);
+			hints[index] = decode(hintLen, hintPtr);
+			b.addEventListener("click", () => exports.loadScene(index));
+			sceneButtons[index] = b;
+			element("scenes").append(b);
+		},
+		uiScene: index => {
+			scene = index;
+			sceneButtons.forEach((b, i) => b.setAttribute("aria-current", i == index));
+			showHint(hints[index]);
+		},
+		uiStats: (bodies, contacts, tetrahedra, water, solverMs, waterMs, drawMs, speed) => {
+			setStat("Bodies", bodies - 5); // without the walls
+			setStat("Contacts", contacts);
+			setStat("Tetrahedra", tetrahedra);
+			setStat("Water particles", water.toLocaleString("en"));
+			setStat("Solids", solverMs.toFixed(1) + " ms");
+			setStat("Water", waterMs.toFixed(1) + " ms");
+			setStat("Drawing (CPU)", drawMs.toFixed(1) + " ms");
+		},
+
+		// ---- the functions of wasm/gl.d that are used here ----
+		glInit: () => {
+			glCanvas = document.createElement("canvas");
+			document.body.prepend(glCanvas);
+			gl = glCanvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" });
+			if (!gl) throw "This page needs WebGL 2.";
+			if (!gl.getExtension("EXT_color_buffer_float")) throw "This page needs the WebGL extension EXT_color_buffer_float.";
+			gl.getExtension("EXT_float_blend");
+			gl.enable(gl.DEPTH_TEST);
+			addMouse(glCanvas);
+			resize();
+			window.addEventListener("resize", resize);
+		},
+		glGetWidth: () => glCanvas.width,
+		glGetHeight: () => glCanvas.height,
+		glViewport: (x, y, w, h) => gl.viewport(x, y, w, h),
+		// 0 = no depth test, 1 = greater or equal (the depth is larger the closer a fragment is)
+		glDepthMode: mode => {
+			if (mode == 0) { gl.disable(gl.DEPTH_TEST); return; }
+			gl.enable(gl.DEPTH_TEST);
+			gl.depthFunc(gl.GEQUAL);
+		},
+		// 0 = off, 1 = alpha, 2 = add
+		glBlend: mode => {
+			if (mode == 0) { gl.disable(gl.BLEND); return; }
+			gl.enable(gl.BLEND);
+			if (mode == 1) gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+			else gl.blendFunc(gl.ONE, gl.ONE);
+		},
+		glClearDepth: d => gl.clearDepth(d),
+		glClearColor: (r, g, b, a) => gl.clearColor(r, g, b, a),
+		glClear: () => gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT),
+		glCreateProgram: (vsLen, vsPtr, fsLen, fsPtr) => {
+			const program = gl.createProgram();
+			gl.attachShader(program, compileShader(gl.VERTEX_SHADER, decode(vsLen, vsPtr)));
+			gl.attachShader(program, compileShader(gl.FRAGMENT_SHADER, decode(fsLen, fsPtr)));
+			gl.linkProgram(program);
+			if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw gl.getProgramInfoLog(program);
+			return glHold(program);
+		},
+		glUseProgram: h => gl.useProgram(glObjects[h]),
+		glGetUniformLocation: (h, len, ptr) => glHold(gl.getUniformLocation(glObjects[h], decode(len, ptr))),
+		glUniform1i: (loc, v) => gl.uniform1i(glObjects[loc], v),
+		glUniform1f: (loc, v) => gl.uniform1f(glObjects[loc], v),
+		glUniform2f: (loc, x, y) => gl.uniform2f(glObjects[loc], x, y),
+		glUniform3f: (loc, x, y, z) => gl.uniform3f(glObjects[loc], x, y, z),
+		glUniformMatrix4fv: (loc, len, ptr) => gl.uniformMatrix4fv(glObjects[loc], false, floats(ptr, len)),
+		glCreateBuffer: () => glHold(gl.createBuffer()),
+		glBindBuffer: h => gl.bindBuffer(gl.ARRAY_BUFFER, glObjects[h]),
+		glBufferData: (len, ptr) => gl.bufferData(gl.ARRAY_BUFFER, floats(ptr, len), gl.DYNAMIC_DRAW),
+		glBindIndexBuffer: h => gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, glObjects[h]),
+		glIndexBufferData: (len, ptr) => gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(memory.buffer, ptr, len), gl.DYNAMIC_DRAW),
+		glEnableVertexAttribArray: loc => gl.enableVertexAttribArray(loc),
+		glVertexAttribPointerInterleaved: (loc, size, stride, offset) => gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride * 4, offset * 4),
+		glBindTexture: (unit, h) => {
+			gl.activeTexture(gl.TEXTURE0 + unit);
+			gl.bindTexture(gl.TEXTURE_2D, glObjects[h]);
+		},
+		glDrawTriangles: (first, count) => gl.drawArrays(gl.TRIANGLES, first, count),
+		glDrawIndexed: count => gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0),
+
+		// ---- platform.d ----
+		glCreateVertexArray: () => glHold(gl.createVertexArray()),
+		glBindVertexArray: h => gl.bindVertexArray(glObjects[h]),
+		glVertexAttribDivisor: (loc, divisor) => gl.vertexAttribDivisor(loc, divisor),
+		glDrawInstanced: (first, count, instances) => gl.drawArraysInstanced(gl.TRIANGLES, first, count, instances),
+		glDrawPoints: count => gl.drawArrays(gl.POINTS, 0, count),
+		glCreateTarget: (width, height, format, depth, samples) => {
+			const color = [0, gl.RGBA16F, gl.R32F][format];
+			const target = { framebuffer: gl.createFramebuffer(), buffers: [], textures: [0, 0] };
+			gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+			const attach = (attachment, internalFormat, index) => {
+				if (samples > 1) {
+					const r = gl.createRenderbuffer();
+					gl.bindRenderbuffer(gl.RENDERBUFFER, r);
+					gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, internalFormat, width, height);
+					gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachment, gl.RENDERBUFFER, r);
+					target.buffers.push(r);
+				} else {
+					gl.activeTexture(gl.TEXTURE0);
+					const t = newTexture(internalFormat, width, height);
+					gl.framebufferTexture2D(gl.FRAMEBUFFER, attachment, gl.TEXTURE_2D, t, 0);
+					target.textures[index] = glHold(t);
+				}
+			};
+			if (color) attach(gl.COLOR_ATTACHMENT0, color, 0);
+			if (depth) attach(gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24, 1);
+			checkFramebuffer();
+			return glHold(target);
+		},
+		glCreateShadowTarget: size => {
+			const handle = env.glCreateTarget(size, size, 0, 1, 1), target = glObjects[handle];
+			gl.bindTexture(gl.TEXTURE_2D, glObjects[target.textures[1]]);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.GEQUAL);
+			return handle;
+		},
+		glDeleteTarget: h => {
+			const target = glObjects[h];
+			gl.deleteFramebuffer(target.framebuffer);
+			for (const r of target.buffers) gl.deleteRenderbuffer(r);
+			for (const t of target.textures) if (t) { gl.deleteTexture(glObjects[t]); glObjects[t] = null; }
+			glObjects[h] = null;
+		},
+		glTargetTexture: (h, depth) => glObjects[h].textures[depth],
+		glBindTarget: h => gl.bindFramebuffer(gl.FRAMEBUFFER, h ? glObjects[h].framebuffer : null),
+		glResolveTarget: (from, to, width, height) => {
+			gl.bindFramebuffer(gl.READ_FRAMEBUFFER, glObjects[from].framebuffer);
+			gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, glObjects[to].framebuffer);
+			gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+		},
+	};
+	WebAssembly.instantiate(Uint8Array.from(atob(wasmBase64), c => c.charCodeAt(0)), { env }).then(result => {
+		exports = result.instance.exports;
+		memory = exports.memory;
+		exports._start();
+	});
+</script>
+</html>

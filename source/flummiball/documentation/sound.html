@@ -1,0 +1,811 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>How the sounds of Flummiball are made</title>
+<style>
+	:root {
+		color-scheme: light;
+		--page: #fff8ea; --surface: #fffdf8; --ink: #14203a; --muted: #5b6377; --line: #14203a22;
+		--one: #2a78d6; --two: #eb6834; --button: #14203a; --button-ink: #fff8ea;
+		--font: ui-rounded, "Nunito", "Quicksand", "Varela Round", system-ui, sans-serif;
+	}
+	@media (prefers-color-scheme: dark) {
+		:root {
+			color-scheme: dark;
+			--page: #0d1830; --surface: #14203a; --ink: #fff8ea; --muted: #a9b3c9; --line: #fff8ea26;
+			--one: #3987e5; --two: #d95926; --button: #fff8ea; --button-ink: #14203a;
+		}
+	}
+	* { box-sizing: border-box; }
+	body { margin: 0; background: var(--page); color: var(--ink); font: 17px/1.55 var(--font); }
+	main { max-width: 860px; margin: 0 auto; padding: 48px 20px 96px; }
+	h1 { font-size: clamp(34px, 6vw, 54px); line-height: 1.05; font-weight: 900; letter-spacing: -0.03em; margin: 0 0 16px; text-wrap: balance; }
+	h2 { font-size: 28px; line-height: 1.2; font-weight: 900; margin: 72px 0 8px; text-wrap: balance; }
+	p { margin: 0 0 14px; max-width: 65ch; }
+	a { color: inherit; }
+	figure { margin: 18px 0 0; padding: 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
+	.plot { position: relative; margin-bottom: 10px; }
+	.plot canvas { display: block; width: 100%; }
+	.head, .cross { position: absolute; top: 0; width: 2px; background: var(--ink); pointer-events: none; }
+	.cross { width: 1px; background: var(--muted); }
+	.caption { font-size: 14px; color: var(--muted); margin: 0 0 4px; }
+	.readout { font-size: 14px; color: var(--muted); min-height: 1.5em; font-variant-numeric: tabular-nums; }
+	.controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-bottom: 14px; }
+	.controls label { display: grid; gap: 2px; flex: 1 1 170px; font-size: 14px; font-weight: 700; }
+	.controls label span { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+	input[type=range] { width: 100%; margin: 4px 0; accent-color: var(--one); }
+	button { font: inherit; font-size: 15px; font-weight: 700; padding: 7px 14px; border-radius: 10px; border: 1px solid var(--line); background: none; color: var(--ink); cursor: pointer; }
+	button:hover { border-color: var(--ink); }
+	button[aria-pressed=true] { background: var(--ink); color: var(--page); }
+	button.play { background: var(--button); color: var(--button-ink); }
+	button.play::before { content: "▶ "; font-size: 0.8em; }
+	button:focus-visible, input:focus-visible { outline: 3px solid var(--two); outline-offset: 2px; }
+	.key { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+	.chain { display: grid; grid-template-columns: repeat(4, 1fr); gap: 26px; }
+	.chain > div { position: relative; }
+	.chain > div + div::before { content: "→"; position: absolute; left: -21px; top: 26px; color: var(--muted); }
+	.chain b { display: block; line-height: 1.2; }
+	.chain small { display: block; color: var(--muted); line-height: 1.35; }
+	@media (max-width: 640px) { .chain { grid-template-columns: 1fr 1fr; } .chain > div:nth-child(3)::before { display: none; } }
+	#explorer { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin-bottom: 16px; }
+</style>
+<body>
+<main>
+	<h1>How the sounds of Flummiball are made</h1>
+	<p>The game contains no audio files. Your browser calculates every sound at the moment it is needed. Here you can see that happen, and change it.</p>
+	<p>The game sounds come from the same code that runs in <a href="../index.html">the game</a>, and their volume and frequency pictures are measured from them. The other drawings are simplified. The background is explained in <a href="sound.md">sound.md</a>.</p>
+
+	<h2>A sound is pressure that swings</h2>
+	<p>The dots are air. Where they crowd together the pressure is high, and the curve is up. More swings per second sound higher, wider swings sound louder, and the shape of the swing gives the sound its color.</p>
+	<figure>
+		<div class="controls" id="shapes"></div>
+		<div class="controls">
+			<label><span>Pitch <output id="freqOut"></output></span><input type="range" id="freq" min="110" max="880" value="330"></label>
+			<label><span>Loudness <output id="ampOut"></output></span><input type="range" id="amp" min="10" max="100" value="70"></label>
+			<button class="play" id="wavePlay">Play</button>
+		</div>
+		<p class="caption">10 thousandths of a second</p>
+		<div class="plot"><canvas id="wave" height="220" role="img" aria-label="Pressure curve of the chosen wave above a row of air particles"></canvas></div>
+	</figure>
+
+	<h2>The way through the machine</h2>
+	<p>The browser provides small building blocks. Connected in a row, they turn an endless wave into a finished sound.</p>
+	<figure><div class="chain" id="chain"></div></figure>
+
+	<h2>The envelope turns a beep into a hit</h2>
+	<p>A tone that is switched on and off sounds like a test signal. When something real is hit, it is loud at once and then fades. The orange line is this envelope. It limits the blue wave.</p>
+	<figure>
+		<div class="controls">
+			<label><span>Rise <output id="attackOut"></output></span><input type="range" id="attack" min="1" max="300" value="5"></label>
+			<label><span>Length <output id="lengthOut"></output></span><input type="range" id="length" min="60" max="1000" value="600"></label>
+			<button id="envelopeOff" aria-pressed="false">Without envelope</button>
+			<button class="play" id="envelopePlay">Play</button>
+		</div>
+		<div class="plot"><canvas id="envelopePlot" height="200" role="img" aria-label="Wave with its envelope over one second"></canvas></div>
+		<div class="readout"></div>
+	</figure>
+
+	<h2>Rising is good, falling is bad</h2>
+	<p>Letting the pitch glide is the most useful trick for games. The jump and the fall use the same function, only with other numbers. You can draw your own: drag the two round handles.</p>
+	<figure>
+		<div class="controls" id="glides"></div>
+		<div class="plot"><canvas id="glide" height="240" style="touch-action:none;cursor:grab" role="img" aria-label="Pitch over time, from a start to an end frequency"></canvas></div>
+		<div class="readout" id="glideText"></div>
+	</figure>
+
+	<h2>Noise becomes wind when a filter moves</h2>
+	<p>Noise is a list of random numbers. It contains all frequencies at once. The filter lets only the ones below the orange hill through. When the hill moves, you hear a whoosh or a rumble.</p>
+	<figure>
+		<div class="controls" id="noises"></div>
+		<p class="caption">What the filter lets through, from low to high frequencies</p>
+		<div class="plot"><canvas id="filter" height="180" role="img" aria-label="Filter curve that moves along the frequencies"></canvas></div>
+		<p class="caption">The result, volume over time</p>
+		<div class="plot"><canvas id="noiseWave" height="110" role="img" aria-label="Volume of the filtered noise over time"></canvas></div>
+	</figure>
+
+	<h2>Two simple parts, one event</h2>
+	<p>Hardly any effect is a single sound. Switch the parts off and on: alone, each one is unconvincing.</p>
+	<figure>
+		<div class="controls" id="layerSounds"></div>
+		<div class="controls" id="layerParts"></div>
+		<div class="plot"><canvas id="layers" height="230" role="img" aria-label="Volume over time of the parts of an effect"></canvas></div>
+		<button class="play" id="layerPlay">Play</button>
+	</figure>
+
+	<h2>One odd number makes it metal</h2>
+	<p>A gem rings with two tones. If the upper one is exactly 2 or 3 times as high, both melt together like on a string. Metal bars vibrate at about 2.76 times. Find the place where it starts to ring.</p>
+	<figure>
+		<div class="controls">
+			<label><span>Upper tone <output id="ratioOut"></output></span><input type="range" id="ratio" min="150" max="400" value="276"></label>
+			<button id="ratioString">String: 2.00</button>
+			<button id="ratioMetal">Metal: 2.76</button>
+			<button class="play" id="bellPlay">Play</button>
+		</div>
+		<div class="plot"><canvas id="bell" height="190" role="img" aria-label="The two tones of the bell as lines over their frequency"></canvas></div>
+	</figure>
+
+	<h2>Little melodies</h2>
+	<p>Some messages are short tunes: single tones, each with a small delay. Higher boxes are higher notes.</p>
+	<figure>
+		<div class="controls" id="tunes"></div>
+		<div class="plot"><canvas id="tune" height="230" role="img" aria-label="Notes of the melody over time"></canvas></div>
+		<div class="readout" id="tuneText"></div>
+	</figure>
+
+	<h2>The game plays the instrument</h2>
+	<p>Files always sound the same. A calculated sound can react. While you roll, noise is playing all the time, and the speed of the ball turns two knobs: the volume and the position of the filter.</p>
+	<figure>
+		<div class="controls">
+			<label><span>Speed of the ball <output id="speedOut"></output></span><input type="range" id="speed" min="0" max="30" step="0.1" value="8"></label>
+			<button id="rollToggle" aria-pressed="false">Listen</button>
+		</div>
+		<div class="plot"><canvas id="roll" height="220" role="img" aria-label="Rolling ball and the filter of its noise"></canvas></div>
+	</figure>
+	<p style="margin-top:22px">Gems count for you, too: every one you collect rings a little higher than the last.</p>
+	<figure>
+		<div class="controls"><button class="play" id="gemPlay">Collect a gem</button><button id="gemReset">Start again</button></div>
+		<div class="plot"><canvas id="gems" height="150" role="img" aria-label="Pitch of the gem sound for each collected gem"></canvas></div>
+	</figure>
+
+	<h2>All 18 effects under the microscope</h2>
+	<p>This picture shows which frequencies a sound contains at every moment. Horizontal lines are tones, slanted lines are glides, and clouds are noise. The strongest places have the strongest color.</p>
+	<figure>
+		<div id="explorer"></div>
+		<p style="margin-bottom:10px"><b id="effectName"></b> <span id="effectText"></span></p>
+		<p class="caption">Frequencies over time</p>
+		<div class="plot"><canvas id="spectrogram" height="280" role="img" aria-label="Spectrogram of the chosen effect"></canvas></div>
+		<div class="readout" id="spectrogramText"></div>
+		<p class="caption">Volume over time</p>
+		<div class="plot"><canvas id="effectWave" height="100" role="img" aria-label="Waveform of the chosen effect"></canvas></div>
+		<button class="play" id="effectPlay">Play again</button>
+	</figure>
+</main>
+<script>
+	const element = id => document.getElementById(id);
+	const rate = 44100;
+	// used by the code of the game below
+	let audio = null, output;
+	const noiseBuffer = new AudioBuffer({ length: rate * 2, sampleRate: rate });
+	{
+		const data = noiseBuffer.getChannelData(0);
+		for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+	}
+
+	// ---- copied from ../index.html, please change it there first ----
+	function envelope(volume, start, duration, attack = 0.005) {
+		const gain = audio.createGain();
+		gain.gain.setValueAtTime(0, start);
+		gain.gain.linearRampToValueAtTime(volume, start + attack);
+		gain.gain.exponentialRampToValueAtTime(0.0008, start + duration);
+		gain.connect(output);
+		return gain;
+	}
+	function tone(type, from, to, volume, duration, delay = 0, attack) {
+		const start = audio.currentTime + delay;
+		const oscillator = audio.createOscillator();
+		oscillator.type = type;
+		oscillator.frequency.setValueAtTime(from, start);
+		oscillator.frequency.exponentialRampToValueAtTime(to, start + duration);
+		oscillator.connect(envelope(volume, start, duration, attack));
+		oscillator.start(start);
+		oscillator.stop(start + duration + 0.02);
+	}
+	function hiss(from, to, volume, duration, delay = 0, attack) {
+		const start = audio.currentTime + delay;
+		const source = audio.createBufferSource();
+		source.buffer = noiseBuffer;
+		const filter = audio.createBiquadFilter();
+		filter.type = "bandpass";
+		filter.frequency.setValueAtTime(from, start);
+		filter.frequency.exponentialRampToValueAtTime(to, start + duration);
+		source.connect(filter).connect(envelope(volume, start, duration, attack));
+		source.start(start, Math.random());
+		source.stop(start + duration + 0.02);
+	}
+	const bell = (f, volume, delay = 0) => {
+		tone("sine", f, f, volume, 0.7, delay);
+		tone("sine", f * 2.76, f * 2.76, volume * 0.35, 0.3, delay);
+	};
+	// same order as Sound in platform.d, v = volume, p = pitch
+	const sounds = [
+		(v, p) => tone("square", 330 * p, 330 * p, 0.16 * v, 0.22), // count
+		(v, p) => tone("sine", 190 * p, 420 * p, 0.6 * v, 0.14), // jump
+		(v, p) => { tone("sine", 210 * p, 70 * p, 0.9 * v, 0.16); hiss(900, 300, 0.5 * v, 0.06); }, // bounce
+		(v, p) => { tone("triangle", 120 * p, 520 * p, 0.8, 0.3); tone("sine", 240 * p, 900 * p, 0.3, 0.25, 0.04); }, // rubber
+		(v, p) => { bell(880 * p, 0.3 * v); bell(1320 * p, 0.2 * v, 0.07); }, // gem
+		v => [660, 880, 1109, 1320, 1760].forEach((f, i) => bell(f, 0.25 * v, i * 0.08)), // allGems
+		v => { tone("triangle", 440, 660, 0.4 * v, 0.12); tone("triangle", 660, 990, 0.4 * v, 0.2, 0.09); }, // pickup
+		v => { tone("sawtooth", 160, 1100, 0.2 * v, 0.45); hiss(500, 4000, 0.6 * v, 0.5); }, // superJump
+		v => { hiss(300, 5000, 1.0 * v, 0.7); tone("sawtooth", 90, 380, 0.25 * v, 0.6); }, // superSpeed
+		v => { tone("triangle", 330, 660, 0.4 * v, 0.3); tone("triangle", 495, 990, 0.3 * v, 0.3, 0.08); }, // activate
+		v => { for (let i = 0; i < 6; i++) tone("square", i % 2 ? 1200 : 900, i % 2 ? 1200 : 900, 0.08 * v, 0.05, i * 0.09); bell(1500, 0.2 * v, 0.55); }, // timeTravel
+		v => { tone("sine", 700, 120, 0.5 * v, 0.6, 0, 0.05); tone("sine", 120, 700, 0.3 * v, 0.6, 0.1, 0.05); }, // gravity
+		(v, p) => { tone("square", 520 * p, 260 * p, 0.25 * v, 0.12); bell(1040 * p, 0.25 * v); }, // bumper
+		v => { hiss(700, 60, 2.5 * v, 0.9); tone("sine", 120, 35, 1.0 * v, 0.6); }, // explosion
+		v => { tone("square", 95, 70, 0.3 * v, 0.1); tone("square", 85, 60, 0.3 * v, 0.1, 0.12); }, // trapdoor
+		v => { tone("square", 220, 220, 0.18 * v, 0.12); tone("square", 165, 165, 0.18 * v, 0.25, 0.14); }, // denied
+		v => [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => tone("triangle", f, f, 0.35 * v, i == 6 ? 0.9 : 0.2, i * 0.11)), // finish
+		v => { tone("triangle", 520, 90, 0.5 * v, 0.9); tone("triangle", 390, 65, 0.4 * v, 0.9, 0.08); }, // outOfBounds
+	];
+	// ---- end of the copy ----
+
+	// calculates a sound without playing it
+	function render(make, seconds) {
+		const saved = [audio, output];
+		audio = new OfflineAudioContext(1, Math.ceil(seconds * rate), rate);
+		output = audio.createGain();
+		output.gain.value = 0.5;
+		output.connect(audio.destination);
+		make();
+		const result = audio.startRendering();
+		[audio, output] = saved;
+		return result;
+	}
+	let live = null, liveOut, playing = null;
+	function speaker() {
+		if (!live) {
+			live = new AudioContext();
+			liveOut = live.createDynamicsCompressor();
+			liveOut.connect(live.destination);
+		}
+		live.resume();
+		return live;
+	}
+	// onProgress gets the seconds since the start, null at the end
+	function play(buffer, onProgress = () => {}) {
+		speaker();
+		if (playing) playing.stop();
+		const source = live.createBufferSource();
+		source.buffer = buffer;
+		source.connect(liveOut);
+		const start = live.currentTime;
+		let active = true;
+		const me = { stop() { if (!active) return; active = false; try { source.stop(); } catch (e) {} onProgress(null); } };
+		playing = me;
+		source.start();
+		const tick = () => {
+			if (!active) return;
+			const t = live.currentTime - start;
+			if (t > buffer.duration) { me.stop(); return; }
+			onProgress(t);
+			requestAnimationFrame(tick);
+		};
+		tick();
+	}
+
+	// ---- drawing ----
+	const color = name => getComputedStyle(document.documentElement).getPropertyValue("--" + name).trim();
+	const left = 58, bottom = 22, right = 12;
+	const redraws = [];
+	function onDraw(f) { redraws.push(f); f(); }
+	function begin(id) {
+		const canvas = element(id);
+		const height = Number(canvas.dataset.height ??= canvas.getAttribute("height"));
+		const width = Math.max(120, canvas.parentElement.clientWidth);
+		const scale = devicePixelRatio || 1;
+		canvas.width = width * scale;
+		canvas.height = height * scale;
+		canvas.style.height = height + "px";
+		const g = canvas.getContext("2d");
+		g.scale(scale, scale);
+		g.font = "12px " + getComputedStyle(document.body).fontFamily;
+		return { g, width, height };
+	}
+	function text(g, string, x, y, align = "left", ink = "muted") {
+		g.fillStyle = color(ink);
+		g.textAlign = align;
+		g.fillText(string, x, y);
+	}
+	function line(g, x0, y0, x1, y1, ink = "line", width = 1) {
+		g.strokeStyle = color(ink);
+		g.lineWidth = width;
+		g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+	}
+	const formatSeconds = t => t.toFixed(2) + " s";
+	const formatHertz = f => Math.round(f).toLocaleString("en") + " Hz";
+	const timeX = (width, t, duration) => left + t / duration * (width - left - right);
+	function timeAxis(g, width, height, duration) {
+		const step = [0.02, 0.05, 0.1, 0.2, 0.5].find(s => duration / s <= Math.min(7, (width - left - right) / 55)) ?? 1;
+		for (let t = 0; t <= duration + 1e-6; t += step) text(g, formatSeconds(t), timeX(width, t, duration), height - 5, t == 0 ? "left" : t > duration - step * 0.3 ? "right" : "center");
+	}
+	// logarithmic, like hearing: an octave always has the same size
+	const logPart = (f, low, high) => Math.log(f / low) / Math.log(high / low);
+	function samples(g, data, width, top, height, duration, ink, from = 0) {
+		const plot = width - left - right, middle = top + height / 2;
+		g.fillStyle = color(ink);
+		for (let x = 0; x < plot; x++) {
+			const a = Math.floor(x / plot * duration * rate), b = Math.max(a + 1, Math.floor((x + 1) / plot * duration * rate));
+			let low = 0, high = 0;
+			for (let i = a; i < b && i < data.length; i++) { low = Math.min(low, data[i]); high = Math.max(high, data[i]); }
+			const y0 = middle - high * from, y1 = middle - low * from;
+			g.fillRect(left + x, y0, 1, Math.max(1, y1 - y0));
+		}
+	}
+	const peak = data => { let p = 1e-6; for (const v of data) p = Math.max(p, Math.abs(v)); return p; };
+	function marker(id, className) {
+		const box = element(id).parentElement;
+		let e = box.querySelector("." + className);
+		if (!e) { e = document.createElement("div"); e.className = className; e.hidden = true; box.append(e); }
+		return e;
+	}
+	function progress(ids, duration) {
+		return t => ids.forEach(id => {
+			const e = marker(id, "head"), canvas = element(id);
+			e.hidden = t === null || t > duration;
+			if (e.hidden) return;
+			e.style.left = timeX(canvas.clientWidth, t, duration) - 1 + "px";
+			e.style.height = canvas.clientHeight - bottom + "px";
+		});
+	}
+	// crosshair, describe gets the time and the vertical position (0 = top)
+	function hover(id, readout, duration, describe) {
+		const canvas = element(id);
+		canvas.addEventListener("pointermove", e => {
+			const box = canvas.getBoundingClientRect(), d = duration();
+			const t = (e.clientX - box.left - left) / (box.width - left - right) * d;
+			const cross = marker(id, "cross");
+			cross.hidden = t < 0 || t > d;
+			if (cross.hidden) return;
+			cross.style.left = e.clientX - box.left + "px";
+			cross.style.height = box.height - bottom + "px";
+			readout.textContent = describe(t, (e.clientY - box.top) / (box.height - bottom));
+		});
+		canvas.addEventListener("pointerleave", () => { marker(id, "cross").hidden = true; readout.textContent = ""; });
+	}
+	// buttons of which one is active
+	function choice(id, names, onChoose) {
+		const buttons = names.map((name, i) => {
+			const b = document.createElement("button");
+			b.textContent = name;
+			b.addEventListener("click", () => { select(i); onChoose(i, true); });
+			element(id).append(b);
+			return b;
+		});
+		const select = i => buttons.forEach((b, j) => b.setAttribute("aria-pressed", i == j));
+		select(0);
+		return select;
+	}
+	const waveValue = (shape, phase) => {
+		const p = phase - Math.floor(phase);
+		return shape == "sine" ? Math.sin(2 * Math.PI * p) : shape == "square" ? (p < 0.5 ? 1 : -1)
+			: shape == "sawtooth" ? 2 * ((p + 0.5) % 1) - 1 : 1 - 4 * Math.abs(((p + 0.75) % 1) - 0.5);
+	};
+	const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+	// ---- wave ----
+	{
+		const shapes = ["sine", "triangle", "square", "sawtooth"];
+		let shape = "sine", shift = 0, visible = true;
+		const dots = Array.from({ length: 700 }, () => [Math.random(), Math.random()]);
+		const draw = () => {
+			const { g, width, height } = begin("wave");
+			const f = Number(element("freq").value), a = element("amp").value / 100;
+			element("freqOut").textContent = formatHertz(f);
+			element("ampOut").textContent = Math.round(a * 100) + " %";
+			const middle = 75, cycles = f * 0.01;
+			line(g, 0, middle, width, middle);
+			text(g, "high pressure", 0, 11); text(g, "low pressure", 0, 148);
+			g.strokeStyle = color("one"); g.lineWidth = 2; g.beginPath();
+			for (let x = 0; x <= width; x++) g.lineTo(x, middle - 55 * a * waveValue(shape, x / width * cycles - shift));
+			g.stroke();
+			// Particles move along the way of the sound and are densest where a sine of this pitch has its maximum.
+			// This is only exact for the sine, the other shapes are drawn the same way.
+			g.fillStyle = color("ink");
+			for (const [u, v] of dots) {
+				const x = u * width + a * width / cycles * 0.14 * Math.cos(2 * Math.PI * (u * cycles - shift));
+				g.fillRect(x, 162 + v * 54, 2, 2);
+			}
+		};
+		choice("shapes", ["Sine", "Triangle", "Square", "Sawtooth"], i => { shape = shapes[i]; draw(); sound(); });
+		const sound = () => render(() => tone(shape, Number(element("freq").value), Number(element("freq").value), element("amp").value / 100 * (shape == "sine" || shape == "triangle" ? 0.8 : 0.35), 0.8), 0.85).then(b => play(b));
+		for (const id of ["freq", "amp"]) element(id).addEventListener("input", draw);
+		element("wavePlay").addEventListener("click", sound);
+		onDraw(draw);
+		new IntersectionObserver(e => { visible = e[0].isIntersecting; }).observe(element("wave"));
+		if (!still) { const tick = () => { if (visible) { shift += 0.008; draw(); } requestAnimationFrame(tick); }; tick(); }
+	}
+
+	// ---- chain ----
+	{
+		const fade = t => t < 0.04 ? t / 0.04 : Math.exp(-(t - 0.04) * 5);
+		const stages = [
+			["Oscillator", "makes an endless wave", t => 0.85 * Math.sin(t * 90)],
+			["Envelope", "shapes the volume of this one sound", t => 0.85 * fade(t) * Math.sin(t * 90)],
+			["Output", "sound on or off, for everything", t => 0.42 * fade(t) * Math.sin(t * 90)],
+			["Compressor", "holds peaks down when many sounds overlap", t => 0.42 * fade(t) * Math.sin(t * 90)],
+		];
+		stages.forEach(([name, note, f], i) => {
+			const box = document.createElement("div");
+			box.innerHTML = `<div class="plot"><canvas id="stage${i}" height="70" aria-hidden="true"></canvas></div><b>${name}</b><small>${note}</small>`;
+			element("chain").append(box);
+			onDraw(() => {
+				const { g, width, height } = begin("stage" + i);
+				line(g, 0, height / 2, width, height / 2);
+				g.strokeStyle = color("one"); g.lineWidth = 2; g.beginPath();
+				for (let x = 0; x <= width; x += 0.5) g.lineTo(x, height / 2 - 32 * f(x / width));
+				g.stroke();
+			});
+		});
+	}
+
+	// ---- envelope ----
+	{
+		let off = false;
+		const attack = () => element("attack").value / 1000, length = () => Math.max(element("length").value / 1000, attack() + 0.03);
+		const level = t => {
+			if (t > length()) return 0;
+			if (off) return 1;
+			return t < attack() ? t / attack() : Math.pow(0.0008 / 0.5, (t - attack()) / (length() - attack()));
+		};
+		const draw = () => {
+			const { g, width, height } = begin("envelopePlot");
+			element("attackOut").textContent = Math.round(attack() * 1000) + " ms";
+			element("lengthOut").textContent = Math.round(length() * 1000) + " ms";
+			const middle = (height - bottom) / 2, size = middle - 6;
+			text(g, "volume", 0, 12);
+			line(g, left, middle, width - right, middle);
+			timeAxis(g, width, height, 1);
+			// the real 440 Hz would be a solid area, so fewer swings are drawn
+			g.strokeStyle = color("one"); g.lineWidth = 1.5; g.beginPath();
+			for (let x = left; x <= width - right; x += 0.5) { const t = (x - left) / (width - left - right); g.lineTo(x, middle - size * level(t) * Math.sin(t * 2 * Math.PI * 60)); }
+			g.stroke();
+			g.strokeStyle = color("two"); g.lineWidth = 2;
+			for (const sign of [1, -1]) { g.beginPath(); for (let x = left; x <= width - right; x++) g.lineTo(x, middle - sign * size * level((x - left) / (width - left - right))); g.stroke(); }
+		};
+		const sound = () => render(() => {
+			if (!off) return tone("sine", 440, 440, 0.5, length(), 0, attack());
+			const o = audio.createOscillator(), g = audio.createGain();
+			g.gain.value = 0.5; o.connect(g).connect(output); o.start(0); o.stop(length());
+		}, 1).then(b => play(b, progress(["envelopePlot"], 1)));
+		for (const id of ["attack", "length"]) { element(id).addEventListener("input", draw); element(id).addEventListener("change", sound); }
+		element("envelopeOff").addEventListener("click", e => { off = !off; e.target.setAttribute("aria-pressed", off); draw(); sound(); });
+		element("envelopePlay").addEventListener("click", sound);
+		hover("envelopePlot", element("envelopePlot").closest("figure").querySelector(".readout"), () => 1, t => formatSeconds(t) + ": " + Math.round(level(t) * 100) + " % of the full volume");
+		onDraw(draw);
+	}
+
+	// ---- glide ----
+	{
+		const presets = [["Jump", "sine", 190, 420, 0.6, 0.14], ["Out of bounds", "triangle", 520, 90, 0.5, 0.9], ["Super Jump", "sawtooth", 160, 1100, 0.2, 0.45], ["Gravity arrow", "sine", 700, 120, 0.5, 0.6]];
+		let now = [...presets[0]];
+		const low = 50, high = 1600, duration = 1;
+		const yOf = (f, height) => 8 + (1 - logPart(f, low, high)) * (height - bottom - 16);
+		const draw = () => {
+			const { g, width, height } = begin("glide");
+			for (const f of [50, 100, 200, 400, 800, 1600]) { const y = yOf(f, height); line(g, left, y, width - right, y); text(g, formatHertz(f), 0, y + 4); }
+			timeAxis(g, width, height, duration);
+			const x0 = timeX(width, 0, duration), x1 = timeX(width, now[5], duration), y0 = yOf(now[2], height), y1 = yOf(now[3], height);
+			line(g, x0, y0, x1, y1, "one", 3);
+			for (const [x, y] of [[x0, y0], [x1, y1]]) { g.fillStyle = color("two"); g.beginPath(); g.arc(x, y, 8, 0, 7); g.fill(); g.strokeStyle = color("surface"); g.lineWidth = 2; g.stroke(); }
+			element("glideText").textContent = `tone("${now[1]}", ${Math.round(now[2])}, ${Math.round(now[3])}, ${now[4]}, ${now[5].toFixed(2)})`;
+		};
+		const sound = () => { const [, shape, from, to, v, d] = now; render(() => tone(shape, from, to, v, d), d + 0.03).then(b => play(b, progress(["glide"], duration))); };
+		const select = choice("glides", presets.map(p => p[0]), i => { now = [...presets[i]]; draw(); sound(); });
+		const canvas = element("glide");
+		let drag = 0;
+		const move = e => {
+			const box = canvas.getBoundingClientRect(), y = (e.clientY - box.top - 8) / (box.height - bottom - 16);
+			const f = Math.min(high, Math.max(low, low * Math.pow(high / low, 1 - y)));
+			if (drag == 1) now[2] = f;
+			else { now[3] = f; now[5] = Math.min(1, Math.max(0.05, (e.clientX - box.left - left) / (box.width - left - right))); }
+			select(-1);
+			draw();
+		};
+		canvas.addEventListener("pointerdown", e => {
+			const box = canvas.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
+			const d0 = Math.hypot(x - left, y - yOf(now[2], box.height)), d1 = Math.hypot(x - timeX(box.width, now[5], duration), y - yOf(now[3], box.height));
+			drag = d0 < d1 ? 1 : 2;
+			canvas.setPointerCapture(e.pointerId);
+			move(e);
+		});
+		canvas.addEventListener("pointermove", e => { if (drag) move(e); });
+		canvas.addEventListener("pointerup", () => { if (drag) sound(); drag = 0; });
+		canvas.addEventListener("pointercancel", () => { drag = 0; });
+		onDraw(draw);
+	}
+
+	// response of a band-pass filter, 1 = everything gets through
+	const passes = (f, center, q) => 1 / Math.sqrt(1 + (q * (f / center - center / f)) ** 2);
+	function hill(g, width, top, height, center, q, scale = 1) {
+		const low = 40, high = 12000, base = top + height;
+		for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
+			const x = left + logPart(f, low, high) * (width - left - right);
+			line(g, x, top, x, base);
+			if (width > 520 || [50, 200, 1000, 5000].includes(f)) text(g, formatHertz(f), x, base + 16, "center");
+		}
+		const curve = () => { for (let x = left; x <= width - right; x++) g.lineTo(x, base - (height - 4) * scale * passes(low * Math.pow(high / low, (x - left) / (width - left - right)), center, q)); };
+		g.fillStyle = color("two"); g.globalAlpha = 0.18; g.beginPath(); g.moveTo(left, base); curve(); g.lineTo(width - right, base); g.fill(); g.globalAlpha = 1;
+		g.strokeStyle = color("two"); g.lineWidth = 2; g.beginPath(); curve(); g.stroke();
+		line(g, left, base, width - right, base, "muted");
+	}
+
+	// ---- noise ----
+	{
+		const presets = [["Whoosh (Super Speed)", 300, 5000, 1, 0.7], ["Rumble (explosion)", 700, 60, 2.5, 0.9], ["Slap (bounce)", 900, 300, 0.5, 0.06], ["Without a filter", 0, 0, 0.3, 0.7]];
+		let now = presets[0], t = 0, buffer = null;
+		const draw = () => {
+			const { g, width, height } = begin("filter");
+			const [, from, to, , d] = now;
+			text(g, "gets", 0, 14); text(g, "through", 0, 28);
+			if (from) hill(g, width, 4, height - bottom - 4, from * Math.pow(to / from, Math.min(1, t / d)), 1);
+			else hill(g, width, 4, height - bottom - 4, 700, 0);
+		};
+		const drawWave = () => {
+			const { g, width, height } = begin("noiseWave");
+			timeAxis(g, width, height, now[4]);
+			if (!buffer) return;
+			const data = buffer.getChannelData(0);
+			samples(g, data, width, 0, height - bottom, now[4], "one", (height - bottom) / 2 / peak(data));
+		};
+		const make = () => {
+			const [, from, to, v, d] = now;
+			return render(() => {
+				if (from) return hiss(from, to, v, d);
+				const s = audio.createBufferSource(); s.buffer = noiseBuffer; s.connect(envelope(v, 0, d)); s.start(0);
+			}, d + 0.02).then(b => { buffer = b; drawWave(); });
+		};
+		choice("noises", presets.map(p => p[0]), i => {
+			now = presets[i]; t = 0; draw();
+			make().then(() => { const head = progress(["noiseWave"], now[4]); play(buffer, s => { head(s); t = s ?? 0; draw(); }); });
+		});
+		onDraw(draw); onDraw(drawWave); make();
+	}
+
+	// ---- layers ----
+	{
+		const effects = [
+			["Bounce", 0.18, [["Body: falling tone", () => tone("sine", 210, 70, 0.9, 0.16)], ["Contact: short noise", () => hiss(900, 300, 0.5, 0.06)]]],
+			["Explosion", 0.95, [["Pressure: very low tone", () => tone("sine", 120, 35, 1, 0.6)], ["Blast: noise", () => hiss(700, 60, 2.5, 0.9)]]],
+			["Super Speed", 0.75, [["Engine: rising buzz", () => tone("sawtooth", 90, 380, 0.25, 0.6)], ["Wind: noise", () => hiss(300, 5000, 1, 0.7)]]],
+		];
+		const inks = ["one", "two"];
+		let now = 0, on = [true, true], buffers = [];
+		const draw = () => {
+			const { g, width, height } = begin("layers");
+			const [, duration, parts] = effects[now], h = (height - bottom) / 2;
+			timeAxis(g, width, height, duration);
+			const top = Math.max(...buffers.map(b => peak(b.getChannelData(0))), 1e-6);
+			buffers.forEach((b, i) => { g.globalAlpha = on[i] ? 1 : 0.15; samples(g, b.getChannelData(0), width, i * h, h, duration, inks[i], h / 2 / top * 0.95); g.globalAlpha = 1; });
+		};
+		const buttons = () => {
+			const box = element("layerParts");
+			box.textContent = "";
+			effects[now][2].forEach(([name], i) => {
+				const b = document.createElement("button");
+				b.innerHTML = `<span class="key" style="background:var(--${inks[i]})"></span>${name}`;
+				b.setAttribute("aria-pressed", on[i]);
+				b.addEventListener("click", () => { on[i] = !on[i]; b.setAttribute("aria-pressed", on[i]); draw(); sound(); });
+				box.append(b);
+			});
+		};
+		const sound = () => { const [, d, parts] = effects[now]; render(() => parts.forEach((p, i) => on[i] && p[1]()), d).then(b => play(b, progress(["layers"], d))); };
+		const load = () => Promise.all(effects[now][2].map(p => render(p[1], effects[now][1]))).then(b => { buffers = b; draw(); });
+		choice("layerSounds", effects.map(e => e[0]), i => { now = i; on = [true, true]; buttons(); load().then(sound); });
+		element("layerPlay").addEventListener("click", sound);
+		buttons(); onDraw(draw); load();
+	}
+
+	// ---- bell ----
+	{
+		const ratio = () => element("ratio").value / 100;
+		const draw = () => {
+			const { g, width, height } = begin("bell");
+			element("ratioOut").textContent = "× " + ratio().toFixed(2);
+			const base = height - bottom, x = r => left + (r - 0.6) / 3.6 * (width - left - right);
+			text(g, "volume", 0, 14);
+			for (const r of [1, 2, 3, 4]) { line(g, x(r), 0, x(r), base); text(g, "× " + r, x(r), height - 5, "center"); }
+			line(g, left, base, width - right, base, "muted");
+			for (const [r, v, ink, name] of [[1, 1, "one", "880 Hz"], [ratio(), 0.35, "two", formatHertz(880 * ratio())]]) {
+				line(g, x(r), base, x(r), base - v * (base - 30), ink, 5);
+				text(g, name, x(r), base - v * (base - 30) - 8, "center", "ink");
+			}
+		};
+		const sound = () => { draw(); render(() => { tone("sine", 880, 880, 0.4, 0.7); tone("sine", 880 * ratio(), 880 * ratio(), 0.14, 0.3); }, 0.75).then(b => play(b)); };
+		element("ratio").addEventListener("input", draw);
+		element("ratio").addEventListener("change", sound);
+		element("ratioString").addEventListener("click", () => { element("ratio").value = 200; sound(); });
+		element("ratioMetal").addEventListener("click", () => { element("ratio").value = 276; sound(); });
+		element("bellPlay").addEventListener("click", sound);
+		onDraw(draw);
+	}
+
+	// ---- melodies ----
+	{
+		const names = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
+		const semitone = f => Math.round(69 + 12 * Math.log2(f / 440));
+		const tunes = [
+			["Finish", 16, 1.6, "A C major chord as a small fanfare. The last note is held.", [523, 659, 784, 1047, 784, 1047, 1319].map((f, i) => [f, i * 0.11, i == 6 ? 0.9 : 0.2])],
+			["All gems", 5, 1.05, "An A major chord that climbs. Bright and complete.", [660, 880, 1109, 1320, 1760].map((f, i) => [f, i * 0.08, 0.7])],
+			["Gems are missing", 15, 0.45, "Two low, falling notes. Nobody needs a translation for “no”.", [[220, 0, 0.12], [165, 0.14, 0.25]]],
+		];
+		let now = tunes[0];
+		const draw = () => {
+			const { g, width, height } = begin("tune");
+			const [, , duration, , notes] = now, all = notes.map(n => semitone(n[0]));
+			const low = Math.min(...all) - 1, high = Math.max(...all) + 1, step = (height - bottom - 4) / (high - low + 1);
+			timeAxis(g, width, height, duration);
+			for (const n of new Set(all)) { const y = 2 + (high - n + 0.5) * step; line(g, left, y, width - right, y); text(g, names[n % 12] + (Math.floor(n / 12) - 1), 0, y + 4, "left", "ink"); }
+			notes.forEach(([f, t, d]) => {
+				const x = timeX(width, t, duration), w = timeX(width, t + d, duration) - x, h = Math.min(16, step + 3), y = 2 + (high - semitone(f) + 0.5) * step - h / 2;
+				g.beginPath(); g.roundRect(x, y, Math.max(4, w), h, 4);
+				// notes fade out
+				const fade = g.createLinearGradient(x, 0, x + w, 0), c = color("one");
+				fade.addColorStop(0, c); fade.addColorStop(1, c + "30");
+				g.fillStyle = fade; g.fill();
+			});
+			element("tuneText").textContent = now[3];
+		};
+		choice("tunes", tunes.map(t => t[0]), i => { now = tunes[i]; draw(); render(() => sounds[now[1]](1, 1), now[2]).then(b => play(b, progress(["tune"], now[2]))); });
+		onDraw(draw);
+	}
+
+	// ---- rolling ----
+	{
+		let source = null, gain, filter, angle = 0, visible = true;
+		const speed = () => Number(element("speed").value);
+		const volume = () => Math.min(speed() / 15, 1.4) / 1.4, center = () => 90 + speed() * 38;
+		const knobs = () => {
+			if (!source) return;
+			gain.gain.setTargetAtTime(Math.min(speed() / 15, 1.4) * 0.28 * 0.5, live.currentTime, 0.04);
+			filter.frequency.setTargetAtTime(center(), live.currentTime, 0.04);
+		};
+		const draw = () => {
+			const { g, width, height } = begin("roll");
+			element("speedOut").textContent = speed().toFixed(1);
+			const x = left + 40, y = 38;
+			line(g, left, y + 24, width - right, y + 24, "muted");
+			["one", "two", "one", "two", "one", "two"].forEach((ink, i) => { g.fillStyle = color(ink); g.beginPath(); g.moveTo(x, y); g.arc(x, y, 24, angle + i * Math.PI / 3, angle + (i + 1) * Math.PI / 3); g.fill(); });
+			text(g, `volume ${Math.round(volume() * 100)} %`, x + 50, y - 4, "left", "ink");
+			text(g, `filter at ${formatHertz(center())}`, x + 50, y + 14, "left", "ink");
+			text(g, "volume", 0, 88);
+			hill(g, width, 76, height - bottom - 76, center(), 1.2, volume());
+		};
+		element("speed").addEventListener("input", () => { draw(); knobs(); });
+		element("rollToggle").addEventListener("click", e => {
+			if (source) { source.stop(); source = null; }
+			else {
+				speaker();
+				source = live.createBufferSource(); source.buffer = noiseBuffer; source.loop = true;
+				filter = live.createBiquadFilter(); filter.type = "bandpass"; filter.Q.value = 1.2;
+				gain = live.createGain(); gain.gain.value = 0;
+				source.connect(filter).connect(gain).connect(liveOut); source.start(); knobs();
+			}
+			e.target.setAttribute("aria-pressed", !!source);
+		});
+		onDraw(draw);
+		new IntersectionObserver(e => { visible = e[0].isIntersecting; }).observe(element("roll"));
+		if (!still) { const tick = () => { if (visible && speed() > 0) { angle += speed() * 0.012; draw(); } requestAnimationFrame(tick); }; tick(); }
+	}
+
+	// ---- gems ----
+	{
+		let count = 0;
+		const draw = () => {
+			const { g, width, height } = begin("gems");
+			const base = height - bottom, slot = (width - left - right) / 8;
+			text(g, "pitch", 0, 14);
+			line(g, left, base, width - right, base, "muted");
+			for (let i = 1; i <= 8; i++) {
+				const x = left + (i - 0.5) * slot, y = base - 14 - (i - 1) * (base - 40) / 7;
+				g.save(); g.translate(x, y); g.rotate(Math.PI / 4); g.globalAlpha = i <= count ? 1 : 0.15; g.fillStyle = color("two"); g.fillRect(-7, -7, 14, 14); g.restore();
+				if (i <= count) text(g, formatHertz(880 * (1 + i * 0.06)), x, y - 15, "center", "ink");
+				text(g, "gem " + i, x, height - 5, "center");
+			}
+		};
+		element("gemPlay").addEventListener("click", () => {
+			count = count % 8 + 1; draw();
+			render(() => sounds[4](0.8, 1 + count * 0.06), 0.8).then(b => play(b));
+		});
+		element("gemReset").addEventListener("click", () => { count = 0; draw(); });
+		onDraw(draw);
+	}
+
+	// ---- all effects ----
+	{
+		const effects = [
+			["Countdown", "One square tone. “Go!” is the same one an octave higher."],
+			["Jump", "A sine that glides up."],
+			["Bounce", "A falling sine and a very short noise."],
+			["Rubber", "Two rising tones, the second a moment later."],
+			["Gem", "Two bells, one after the other."],
+			["All gems", "Five bells climb up an A major chord."],
+			["Pick up item", "Two quick steps upward."],
+			["Super Jump", "A sawtooth glides up, with wind around it. The stripes are its overtones."],
+			["Super Speed", "Wind that gets brighter, above a rising engine."],
+			["Switch on", "Two tones glide up side by side."],
+			["Time Travel", "A clock ticks six times, then a bell."],
+			["Gravity arrow", "One tone falls while another rises."],
+			["Bumper", "A falling buzz and a bell, like in a pinball machine."],
+			["Explosion", "A cloud of noise that sinks, above a very low tone."],
+			["Trapdoor", "Two low, dull clicks."],
+			["Gems missing", "Two low square tones. All the lines above are overtones."],
+			["Finish", "Seven triangle tones as a fanfare."],
+			["Out of bounds", "Two tones fall together."],
+		];
+		const low = 40, high = 12000;
+		let buffer = null, duration = 1, now = 0, image = null;
+		// strength of the frequencies in a window, radix 2 fft
+		const size = 2048, windowShape = Float64Array.from({ length: size }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / size));
+		function spectrum(data, center) {
+			const re = new Float64Array(size), im = new Float64Array(size);
+			for (let i = 0, j = 0; i < size; i++) {
+				re[j] = (data[Math.floor(center) - size / 2 + i] ?? 0) * windowShape[i];
+				let bit = size >> 1;
+				for (; j & bit; bit >>= 1) j ^= bit;
+				j ^= bit;
+			}
+			for (let n = 2; n <= size; n *= 2) {
+				for (let k = 0; k < n / 2; k++) {
+					const c = Math.cos(-2 * Math.PI * k / n), s = Math.sin(-2 * Math.PI * k / n);
+					for (let i = k; i < size; i += n) {
+						const j = i + n / 2, a = re[j] * c - im[j] * s, b = re[j] * s + im[j] * c;
+						re[j] = re[i] - a; im[j] = im[i] - b; re[i] += a; im[i] += b;
+					}
+				}
+			}
+			return Float64Array.from({ length: size / 2 }, (_, i) => Math.hypot(re[i], im[i]));
+		}
+		const columns = 300, rows = 160;
+		function analyze() {
+			const data = buffer.getChannelData(0), values = new Float64Array(columns * rows);
+			let top = 1e-9;
+			for (let x = 0; x < columns; x++) {
+				const s = spectrum(data, (x + 0.5) / columns * duration * rate);
+				for (let y = 0; y < rows; y++) {
+					const bin = low * Math.pow(high / low, 1 - (y + 0.5) / rows) * size / rate, i = Math.floor(bin);
+					const v = s[i] + (s[i + 1] - s[i]) * (bin - i);
+					values[y * columns + x] = v;
+					top = Math.max(top, v);
+				}
+			}
+			image = values.map(v => Math.max(0, 1 + 20 * Math.log10(v / top + 1e-9) / 55)); // the upper 55 dB
+		}
+		const draw = () => {
+			const { g, width, height } = begin("spectrogram");
+			const h = height - bottom;
+			if (image) {
+				const small = document.createElement("canvas");
+				small.width = columns; small.height = rows;
+				const s = small.getContext("2d"), pixels = s.createImageData(columns, rows);
+				const c = color("one"), rgb = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+				image.forEach((v, i) => { pixels.data.set([...rgb, 255 * v ** 1.6], i * 4); });
+				s.putImageData(pixels, 0, 0);
+				g.drawImage(small, left, 0, width - left - right, h);
+			}
+			for (const f of [100, 300, 1000, 3000, 10000]) { const y = (1 - logPart(f, low, high)) * h; line(g, left, y, width - right, y); text(g, formatHertz(f), 0, y + 4); }
+			timeAxis(g, width, height, duration);
+			const w = begin("effectWave");
+			timeAxis(w.g, w.width, w.height, duration);
+			if (buffer) { const data = buffer.getChannelData(0); samples(w.g, data, w.width, 0, w.height - bottom, duration, "one", (w.height - bottom) / 2 / peak(data)); }
+		};
+		const load = async i => {
+			now = i;
+			const b = await render(() => sounds[i](1, 1), 2.2);
+			if (now != i) return;
+			const data = b.getChannelData(0), limit = peak(data) * 0.01;
+			let end = data.length - 1;
+			while (end > 0 && Math.abs(data[end]) < limit) end--;
+			buffer = b;
+			duration = Math.min(2.2, Math.max(0.1, Math.ceil(end / rate * 20 + 0.4) / 20));
+			element("effectName").textContent = effects[i][0] + ".";
+			element("effectText").textContent = effects[i][1];
+			analyze();
+			draw();
+		};
+		const sound = () => play(buffer, progress(["spectrogram", "effectWave"], duration));
+		const select = choice("explorer", effects.map(e => e[0]), i => load(i).then(sound));
+		element("effectPlay").addEventListener("click", sound);
+		hover("spectrogram", element("spectrogramText"), () => duration, (t, y) => formatSeconds(t) + ", " + formatHertz(low * Math.pow(high / low, 1 - Math.min(1, y))));
+		onDraw(draw);
+		select(8);
+		load(8);
+	}
+
+	let resizeTimer;
+	const redraw = () => redraws.forEach(f => f());
+	window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redraw, 100); });
+	matchMedia("(prefers-color-scheme: dark)").addEventListener("change", redraw);
+</script>
+</body>
+</html>

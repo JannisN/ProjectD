@@ -1,0 +1,93 @@
+#version 450
+// One update of all links of one direction on one colour of the checkerboard. None of these links is
+// in a staple of another one, so they are independent and can be updated at the same time.
+//   HEATBATH defined:  Cabibbo-Marinari with Kennedy-Pendleton (ergodic)
+//   otherwise:         overrelaxation, moves far without changing the action
+#extension GL_GOOGLE_include_directive : enable
+#include "su3.glsl"
+
+// Philox 4x32-10 (Salmon et al. 2011). A counter based generator: the number is a pure function of
+// (link, sweep, subgroup, attempt), so there is no state to store and results do not depend on the gpu.
+uvec4 philox(uvec4 c, uvec2 k) {
+	for (int i = 0; i < 10; i++) {
+		uint h0, l0, h1, l1;
+		umulExtended(0xD2511F53u, c.x, h0, l0);
+		umulExtended(0xCD9E8D57u, c.z, h1, l1);
+		c = uvec4(h1 ^ c.y ^ k.x, l1, h0 ^ c.w ^ k.y, l0);
+		k += uvec2(0x9E3779B9u, 0xBB67AE85u);
+	}
+	return c;
+}
+// uniform in (0, 1]
+vec4 uniforms(uvec4 r) {
+	return (vec4(r >> 8) + 1.0) * (1.0 / 16777216.0);
+}
+
+// SU(2) as quaternions a.x + i a.yzw * sigma
+vec4 quaternionMul(vec4 a, vec4 b) {
+	return vec4(a.x * b.x - dot(a.yzw, b.yzw), a.x * b.yzw + b.x * a.yzw - cross(a.yzw, b.yzw));
+}
+vec4 quaternionDagger(vec4 a) {
+	return vec4(a.x, -a.yzw);
+}
+
+// rows p and q of m are replaced by g * rows
+void leftMul(inout Mat m, vec4 g, int p, int q) {
+	for (int c = 0; c < 3; c++) {
+		float ar = m.re[c][p], ai = m.im[c][p], br = m.re[c][q], bi = m.im[c][q];
+		// (g0 + i g3) a + (g2 + i g1) b
+		m.re[c][p] = g.x * ar - g.w * ai + g.z * br - g.y * bi;
+		m.im[c][p] = g.x * ai + g.w * ar + g.z * bi + g.y * br;
+		// (-g2 + i g1) a + (g0 - i g3) b
+		m.re[c][q] = -g.z * ar - g.y * ai + g.x * br + g.w * bi;
+		m.im[c][q] = -g.z * ai + g.y * ar + g.x * bi - g.w * br;
+	}
+}
+
+void main() {
+	uint index = gl_GlobalInvocationID.x;
+	if (index >= siteCount() / 2) return;
+	uvec4 x = checkerboardPosition(index, pc.parity);
+	uint site = siteIndex(x);
+	Mat u = loadLink(site, pc.mu);
+	Mat w = mul(u, staples(x, pc.mu, 4)); // the action of this link is -beta/3 Re tr(w)
+
+	for (int subgroup = 0; subgroup < 3; subgroup++) {
+		int p = subgroup == 2 ? 1 : 0;
+		int q = subgroup == 0 ? 1 : 2;
+		// the part of the 2x2 block that couples to SU(2): Re tr(g w) = 2 k (g v).x + const
+		vec4 v = 0.5 * vec4(w.re[p][p] + w.re[q][q], w.im[q][p] + w.im[p][q], w.re[q][p] - w.re[p][q], w.im[p][p] - w.im[q][q]);
+		float k = length(v);
+		if (k < 1e-6) continue;
+		v /= k;
+#ifdef HEATBATH
+		// Draw a with the weight sqrt(1 - a0^2) exp(alpha a0). An attempt is accepted with a probability that only
+		// depends on k, which the update does not change. So giving up after 16 attempts keeps detailed balance.
+		float alpha = 2.0 * pc.beta * k / 3.0;
+		vec4 a = v;
+		for (uint attempt = 0; attempt < 16; attempt++) {
+			uvec4 counter = uvec4(4 * site + pc.mu, pc.sweep, 32 * subgroup + 2 * attempt, 0);
+			vec4 r = uniforms(philox(counter, uvec2(pc.seed, 0x51C3u)));
+			float co = cos(2.0 * PI * r.y);
+			float d = -(log(r.x) + co * co * log(r.z)) / alpha; // 1 - a0
+			if (r.w * r.w <= 1.0 - 0.5 * d) {
+				counter.z++;
+				vec4 s = uniforms(philox(counter, uvec2(pc.seed, 0x51C3u)));
+				float z = 2.0 * s.x - 1.0;
+				float phi = 2.0 * PI * s.y;
+				float a0 = 1.0 - d;
+				float radius = sqrt(max(0.0, d * (2.0 - d))); // sqrt(1 - a0^2) without cancellation
+				float ring = sqrt(max(0.0, 1.0 - z * z));
+				a = vec4(a0, radius * vec3(ring * cos(phi), ring * sin(phi), z));
+				break;
+			}
+		}
+		vec4 g = quaternionMul(a, quaternionDagger(v));
+#else
+		vec4 g = quaternionDagger(quaternionMul(v, v)); // g v = v^+ has the same action
+#endif
+		leftMul(w, g, p, q);
+		leftMul(u, g, p, q);
+	}
+	storeLink(site, pc.mu, u);
+}

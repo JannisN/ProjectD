@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Flummiball</title>
+<style>
+	:root {
+		--ink: #14203a;
+		--paper: #fff8ea;
+		--orange: #ff5a1f;
+		--yellow: #ffc81f;
+		--blue: #1857d6;
+		--font: ui-rounded, "Nunito", "Quicksand", "Varela Round", system-ui, sans-serif;
+	}
+	* { box-sizing: border-box; }
+	html, body { margin: 0; height: 100%; overflow: hidden; background: #123; color: var(--paper); font: 16px/1.4 var(--font); }
+	canvas { display: block; width: 100vw; height: 100vh; }
+	button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; text-align: left; }
+	button:focus-visible { outline: 3px solid var(--yellow); outline-offset: 2px; }
+	[hidden] { display: none !important; }
+
+	/* while playing */
+	#hud { position: fixed; inset: 0; pointer-events: none; text-shadow: 0 2px 0 #0008, 0 0 10px #0006; font-weight: 800; }
+	#clock { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); font-size: 44px; line-height: 1; font-variant-numeric: tabular-nums; }
+	#clock.frozen { color: #6ff0ff; }
+	#gems { position: absolute; top: 18px; left: 24px; font-size: 28px; line-height: 1; font-variant-numeric: tabular-nums; }
+	#gems::before { content: ""; display: inline-block; width: 18px; height: 18px; margin-right: 12px; background: #ff3b4e; transform: rotate(45deg); box-shadow: inset -5px -5px 0 #0003, inset 4px 4px 0 #fff6; }
+	#gems.complete { color: #8dffa5; }
+	#powerup { position: absolute; top: 14px; right: 20px; width: 190px; padding: 10px 14px; border-radius: 14px; background: #14203acc; text-shadow: none; text-align: right; line-height: 1.25; }
+	#powerup small { display: block; font-weight: 600; opacity: 0.75; }
+	#powerup .name { color: var(--yellow); }
+	#active { height: 6px; margin-top: 8px; border-radius: 3px; background: linear-gradient(var(--orange), var(--orange)) no-repeat left / 0% 100% #fff3; }
+	#message { position: absolute; top: 27%; left: 0; right: 0; text-align: center; font-size: clamp(32px, 6vw, 68px); font-weight: 900; }
+	#message.show { animation: message 1.6s both; }
+	@keyframes message { 0% { opacity: 0; transform: scale(0.6); } 12% { opacity: 1; transform: scale(1.06); } 20% { transform: scale(1); } 75% { opacity: 1; } 100% { opacity: 0; } }
+	#hint { position: absolute; bottom: 7%; left: 50%; transform: translateX(-50%); max-width: min(620px, 90vw); padding: 10px 20px; border-radius: 14px; background: #14203acc; text-shadow: none; font-weight: 600; text-align: center; font-size: 18px; }
+
+	/* menus */
+	.screen { position: fixed; inset: 0; display: flex; }
+	#menu { background: linear-gradient(90deg, #0d1830e8 0, #0d1830c8 360px, #0d183070 520px, #0d183020 680px, #0d183000 820px); }
+	#menu > div { width: min(440px, 100vw); padding: 28px 12px 20px 36px; display: flex; flex-direction: column; min-height: 0; }
+	h1 { margin: 0; font-size: 58px; line-height: 1; font-weight: 900; letter-spacing: -0.03em; }
+	h1 span { display: inline-block; width: 0.72em; height: 0.72em; margin-left: 0.08em; border-radius: 50%; vertical-align: -0.05em;
+		background: radial-gradient(circle at 35% 28%, #fff 0 6%, #fff0 14%), conic-gradient(from 40deg, var(--orange) 0 22%, var(--yellow) 0 30%, var(--blue) 0 55%, var(--orange) 0 74%, var(--yellow) 0 80%, var(--blue) 0); box-shadow: inset -6px -8px 12px #0006; }
+	#menu p { margin: 10px 0 16px; opacity: 0.8; }
+	#levels { overflow-y: auto; flex: 1; min-height: 0; padding: 3px 16px 3px 3px; margin-left: -3px; scrollbar-width: thin; scrollbar-color: #fff5 #0000; }
+	#levels h2 { margin: 14px 0 6px; font-size: 14px; font-weight: 800; color: var(--yellow); }
+	#levels h2:first-child { margin-top: 0; }
+	.level { display: grid; grid-template-columns: 2em 1fr auto; width: 100%; padding: 8px 12px; border-radius: 10px; align-items: center; }
+	.level:hover, .level:focus-visible { background: #fff2; }
+	.level.selected { background: var(--paper); color: var(--ink); }
+	.level b { font-weight: 800; }
+	.level time { font-variant-numeric: tabular-nums; font-weight: 700; }
+	.level .number { opacity: 0.6; }
+	.gold::before { content: "★ "; color: #e39a00; }
+	#details { padding: 14px 16px 0 0; }
+	#details p { margin: 0 0 10px; opacity: 1; }
+	#details small { opacity: 0.75; }
+	.button { display: inline-block; padding: 11px 24px; border-radius: 12px; font-weight: 800; background: var(--orange); color: #fff; box-shadow: 0 4px 0 #a5310a; }
+	.button:hover { filter: brightness(1.08); }
+	.button:active { transform: translateY(3px); box-shadow: 0 1px 0 #a5310a; }
+	.button.plain { background: #dfe4ee; color: var(--ink); box-shadow: 0 4px 0 #a2abc0; }
+	.dialog { background: #0d183066; align-items: center; justify-content: center; }
+	.dialog > div { width: min(430px, 92vw); padding: 28px 32px 32px; border-radius: 22px; background: var(--paper); color: var(--ink); }
+	.dialog h2 { margin: 0 0 12px; font-size: 32px; line-height: 1.1; font-weight: 900; }
+	.dialog dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 20px; margin: 0 0 20px; font-variant-numeric: tabular-nums; }
+	.dialog dt, .dialog dd { margin: 0; }
+	.dialog dd { font-weight: 800; text-align: right; }
+	#resultTime { font-size: 26px; line-height: 1.2; }
+	.buttons { display: flex; flex-wrap: wrap; gap: 12px; }
+	kbd { font: inherit; font-weight: 800; padding: 0 7px; border-radius: 6px; background: #14203a1c; }
+	#error { position: fixed; inset: auto 0 0 0; padding: 12px; background: #600; white-space: pre-wrap; }
+	@media (prefers-reduced-motion: reduce) { #message.show { animation-timing-function: steps(1); } }
+</style>
+<body>
+<div id="hud" hidden>
+	<div id="gems"></div>
+	<div id="clock"></div>
+	<div id="powerup"><span class="name"></span><small></small><div id="active"></div></div>
+	<div id="message" aria-live="polite"></div>
+	<div id="hint" hidden></div>
+</div>
+<div id="menu" class="screen">
+	<div>
+		<h1>Flummiball<span></span></h1>
+		<p>Roll, jump and bounce to the finish.</p>
+		<div id="levels"></div>
+		<div id="details">
+			<p id="description"></p>
+			<button class="button" id="play">Play</button>
+		</div>
+	</div>
+</div>
+<div id="pause" class="screen dialog" hidden>
+	<div>
+		<h2>Paused</h2>
+		<dl>
+			<dt>Roll</dt><dd><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></dd>
+			<dt>Look around</dt><dd>Mouse or arrow keys</dd>
+			<dt>Jump</dt><dd><kbd>Space</kbd></dd>
+			<dt>Use item</dt><dd>Click or <kbd>E</kbd></dd>
+			<dt>Restart</dt><dd><kbd>R</kbd></dd>
+			<dt>Sound on / off</dt><dd><kbd>M</kbd></dd>
+		</dl>
+		<div class="buttons">
+			<button class="button" id="resume">Continue</button>
+			<button class="button plain" id="pauseRestart">Restart</button>
+			<button class="button plain" id="pauseMenu">Levels</button>
+		</div>
+	</div>
+</div>
+<div id="result" class="screen dialog" hidden>
+	<div>
+		<h2 id="resultTitle"></h2>
+		<dl>
+			<dt>Your time</dt><dd id="resultTime"></dd>
+			<dt>Best time</dt><dd id="resultBest"></dd>
+			<dt>Time to beat</dt><dd id="resultPar"></dd>
+			<dt>Gold time</dt><dd id="resultGold"></dd>
+		</dl>
+		<div class="buttons">
+			<button class="button" id="next">Next level</button>
+			<button class="button plain" id="again">Again</button>
+			<button class="button plain" id="resultMenu">Levels</button>
+		</div>
+	</div>
+</div>
+<div id="error" hidden></div>
+<script src="main.wasm.js"></script>
+<script>
+	var memory;
+	var exports;
+	var gl;
+	var glCanvas;
+	const element = id => document.getElementById(id);
+	function showError(e) {
+		const box = element("error");
+		box.hidden = false;
+		box.textContent += e + "\n";
+	}
+	window.addEventListener("error", e => showError(e.message));
+	window.addEventListener("unhandledrejection", e => showError(e.reason));
+
+	// ---- menus ---------------------------------------------------------------------
+
+	const levels = []; // { name, description, theme, par, gold }
+	const themeNames = ["Beginner", "Intermediate", "Advanced"];
+	const powerupNames = ["Super Jump", "Super Speed", "Super Bounce", "Shock Absorber", "Gyrocopter"];
+	let selected = 0;
+	let mode = "menu"; // menu, play, pause, result
+	const formatTime = seconds => {
+		const hundredths = Math.floor(seconds * 100 + 1e-4);
+		return Math.floor(hundredths / 6000) + ":" + String(Math.floor(hundredths / 100) % 60).padStart(2, "0") + "." + String(hundredths % 100).padStart(2, "0");
+	};
+	// the best times are stored by name, so that levels can be reordered
+	let bestTimes = {};
+	try { bestTimes = JSON.parse(localStorage.getItem("flummiball.best")) || {}; } catch (e) {}
+	function saveBest(name, time) {
+		bestTimes[name] = time;
+		try { localStorage.setItem("flummiball.best", JSON.stringify(bestTimes)); } catch (e) {}
+	}
+
+	function setMode(next) {
+		mode = next;
+		element("menu").hidden = mode != "menu";
+		element("pause").hidden = mode != "pause";
+		element("result").hidden = mode != "result";
+		element("hud").hidden = mode == "menu";
+		keyState.fill(0);
+		if (mode != "play" && document.pointerLockElement) document.exitPointerLock();
+	}
+	function buildLevelList() {
+		const list = element("levels");
+		list.textContent = "";
+		levels.forEach((level, i) => {
+			if (i == 0 || levels[i - 1].theme != level.theme) {
+				const h = document.createElement("h2");
+				h.textContent = themeNames[level.theme];
+				list.append(h);
+			}
+			const button = document.createElement("button");
+			button.className = "level" + (i == selected ? " selected" : "");
+			const number = document.createElement("span");
+			number.className = "number";
+			number.textContent = i + 1;
+			const name = document.createElement("b");
+			name.textContent = level.name;
+			const time = document.createElement("time");
+			const best = bestTimes[level.name];
+			time.textContent = best === undefined ? "" : formatTime(best);
+			if (best <= level.gold) time.className = "gold";
+			button.append(number, name, time);
+			button.addEventListener("click", () => { if (i == selected) play(i); else select(i); });
+			list.append(button);
+		});
+	}
+	function select(i) {
+		selected = i;
+		document.querySelectorAll(".level").forEach((b, j) => b.classList.toggle("selected", i == j));
+		document.querySelectorAll(".level")[i].scrollIntoView({ block: "nearest" });
+		const level = levels[i];
+		element("description").innerHTML = "";
+		const small = document.createElement("small");
+		small.textContent = "Time to beat " + formatTime(level.par) + ", gold " + formatTime(level.gold);
+		element("description").append(level.description, document.createElement("br"), small);
+		exports.previewLevel(i);
+	}
+	function openMenu() {
+		setMode("menu");
+		buildLevelList();
+		select(selected);
+	}
+	function lockPointer() {
+		// can be refused shortly after it was released, a click tries again
+		try {
+			const promise = glCanvas.requestPointerLock();
+			if (promise) promise.catch(() => {});
+		} catch (e) {}
+	}
+	function play(i) {
+		selected = i;
+		startAudio();
+		setMode("play");
+		document.activeElement?.blur();
+		exports.startLevel(i);
+		lockPointer();
+	}
+	function pause() {
+		if (mode != "play") return;
+		setMode("pause");
+		exports.setPaused(1);
+		element("resume").focus();
+	}
+	function resume() {
+		setMode("play");
+		document.activeElement?.blur();
+		exports.setPaused(0);
+		lockPointer();
+	}
+	function restart() {
+		setMode("play");
+		document.activeElement?.blur();
+		exports.restartLevel();
+		lockPointer();
+	}
+	function showResult(time) {
+		const level = levels[selected];
+		const best = bestTimes[level.name];
+		const record = best === undefined || time < best;
+		if (record) saveBest(level.name, time);
+		element("resultTitle").textContent = time <= level.gold ? "Gold time!" : time > level.par ? "Finished, but too slow" : record && best !== undefined ? "New best time!" : "Well rolled!";
+		element("resultTime").textContent = formatTime(time);
+		element("resultBest").textContent = formatTime(bestTimes[level.name]);
+		element("resultPar").textContent = formatTime(level.par);
+		element("resultGold").textContent = formatTime(level.gold);
+		element("next").hidden = selected + 1 >= levels.length;
+		setMode("result");
+		element(selected + 1 < levels.length ? "next" : "again").focus();
+	}
+	element("play").addEventListener("click", () => play(selected));
+	element("resume").addEventListener("click", resume);
+	element("pauseRestart").addEventListener("click", restart);
+	element("pauseMenu").addEventListener("click", openMenu);
+	element("next").addEventListener("click", () => play(selected + 1));
+	element("again").addEventListener("click", restart);
+	element("resultMenu").addEventListener("click", openMenu);
+
+	// ---- keyboard and mouse ----------------------------------------------------------
+
+	const keyIds = new Map();
+	const keyState = new Uint8Array(256);
+	window.addEventListener("keydown", e => {
+		if (e.ctrlKey || e.metaKey || e.altKey || !exports) return;
+		if (e.code == "KeyM" && !e.repeat) toggleSound();
+		if (mode == "menu") {
+			const step = e.code == "ArrowDown" ? 1 : e.code == "ArrowUp" ? -1 : 0;
+			if (step) {
+				select(Math.min(levels.length - 1, Math.max(0, selected + step)));
+				document.querySelectorAll(".level")[selected].focus();
+				e.preventDefault();
+			}
+			return;
+		}
+		if (e.code == "KeyR" && !e.repeat) { restart(); return; }
+		if (e.code == "Escape" || e.code == "KeyP") {
+			if (e.repeat) return;
+			if (mode == "play") pause(); else if (mode == "pause") resume();
+			return;
+		}
+		if (mode != "play") return;
+		const id = keyIds.get(e.code);
+		if (id === undefined) return;
+		keyState[id] = 1;
+		e.preventDefault();
+	});
+	window.addEventListener("keyup", e => {
+		const id = keyIds.get(e.code);
+		if (id !== undefined) keyState[id] = 0;
+	});
+	window.addEventListener("blur", () => { keyState.fill(0); pause(); });
+	document.addEventListener("pointerlockchange", () => {
+		// Escape releases the pointer without a key event
+		if (!document.pointerLockElement) pause();
+	});
+	document.addEventListener("mousemove", e => {
+		if (document.pointerLockElement && mode == "play") exports.mouseMove(e.movementX, e.movementY);
+	});
+
+	// ---- sound, everything is synthesized ---------------------------------------------
+
+	let audio = null;
+	let output, noiseBuffer, rollGain, rollFilter;
+	let soundOn = true;
+	try { soundOn = localStorage.getItem("flummiball.sound") != "off"; } catch (e) {}
+	function startAudio() {
+		if (audio) { audio.resume(); return; }
+		try { audio = new AudioContext(); } catch (e) { return; }
+		const compressor = audio.createDynamicsCompressor();
+		compressor.connect(audio.destination);
+		output = audio.createGain();
+		output.gain.value = soundOn ? 0.5 : 0;
+		output.connect(compressor);
+		noiseBuffer = audio.createBuffer(1, audio.sampleRate * 2, audio.sampleRate);
+		const data = noiseBuffer.getChannelData(0);
+		for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+		// the ball on the floor
+		const source = audio.createBufferSource();
+		source.buffer = noiseBuffer;
+		source.loop = true;
+		rollFilter = audio.createBiquadFilter();
+		rollFilter.type = "bandpass";
+		rollFilter.Q.value = 1.2;
+		rollGain = audio.createGain();
+		rollGain.gain.value = 0;
+		source.connect(rollFilter).connect(rollGain).connect(output);
+		source.start();
+	}
+	function toggleSound() {
+		soundOn = !soundOn;
+		if (audio) output.gain.setTargetAtTime(soundOn ? 0.5 : 0, audio.currentTime, 0.02);
+		try { localStorage.setItem("flummiball.sound", soundOn ? "on" : "off"); } catch (e) {}
+	}
+	function envelope(volume, start, duration, attack = 0.005) {
+		const gain = audio.createGain();
+		gain.gain.setValueAtTime(0, start);
+		gain.gain.linearRampToValueAtTime(volume, start + attack);
+		gain.gain.exponentialRampToValueAtTime(0.0008, start + duration);
+		gain.connect(output);
+		return gain;
+	}
+	function tone(type, from, to, volume, duration, delay = 0, attack) {
+		const start = audio.currentTime + delay;
+		const oscillator = audio.createOscillator();
+		oscillator.type = type;
+		oscillator.frequency.setValueAtTime(from, start);
+		oscillator.frequency.exponentialRampToValueAtTime(to, start + duration);
+		oscillator.connect(envelope(volume, start, duration, attack));
+		oscillator.start(start);
+		oscillator.stop(start + duration + 0.02);
+	}
+	function hiss(from, to, volume, duration, delay = 0, attack) {
+		const start = audio.currentTime + delay;
+		const source = audio.createBufferSource();
+		source.buffer = noiseBuffer;
+		const filter = audio.createBiquadFilter();
+		filter.type = "bandpass";
+		filter.frequency.setValueAtTime(from, start);
+		filter.frequency.exponentialRampToValueAtTime(to, start + duration);
+		source.connect(filter).connect(envelope(volume, start, duration, attack));
+		source.start(start, Math.random());
+		source.stop(start + duration + 0.02);
+	}
+	const bell = (f, volume, delay = 0) => {
+		tone("sine", f, f, volume, 0.7, delay);
+		tone("sine", f * 2.76, f * 2.76, volume * 0.35, 0.3, delay);
+	};
+	// same order as Sound in platform.d, v = volume, p = pitch
+	const sounds = [
+		(v, p) => tone("square", 330 * p, 330 * p, 0.16 * v, 0.22), // count
+		(v, p) => tone("sine", 190 * p, 420 * p, 0.6 * v, 0.14), // jump
+		(v, p) => { tone("sine", 210 * p, 70 * p, 0.9 * v, 0.16); hiss(900, 300, 0.5 * v, 0.06); }, // bounce
+		(v, p) => { tone("triangle", 120 * p, 520 * p, 0.8, 0.3); tone("sine", 240 * p, 900 * p, 0.3, 0.25, 0.04); }, // rubber
+		(v, p) => { bell(880 * p, 0.3 * v); bell(1320 * p, 0.2 * v, 0.07); }, // gem
+		v => [660, 880, 1109, 1320, 1760].forEach((f, i) => bell(f, 0.25 * v, i * 0.08)), // allGems
+		v => { tone("triangle", 440, 660, 0.4 * v, 0.12); tone("triangle", 660, 990, 0.4 * v, 0.2, 0.09); }, // pickup
+		v => { tone("sawtooth", 160, 1100, 0.2 * v, 0.45); hiss(500, 4000, 0.6 * v, 0.5); }, // superJump
+		v => { hiss(300, 5000, 1.0 * v, 0.7); tone("sawtooth", 90, 380, 0.25 * v, 0.6); }, // superSpeed
+		v => { tone("triangle", 330, 660, 0.4 * v, 0.3); tone("triangle", 495, 990, 0.3 * v, 0.3, 0.08); }, // activate
+		v => { for (let i = 0; i < 6; i++) tone("square", i % 2 ? 1200 : 900, i % 2 ? 1200 : 900, 0.08 * v, 0.05, i * 0.09); bell(1500, 0.2 * v, 0.55); }, // timeTravel
+		v => { tone("sine", 700, 120, 0.5 * v, 0.6, 0, 0.05); tone("sine", 120, 700, 0.3 * v, 0.6, 0.1, 0.05); }, // gravity
+		(v, p) => { tone("square", 520 * p, 260 * p, 0.25 * v, 0.12); bell(1040 * p, 0.25 * v); }, // bumper
+		v => { hiss(700, 60, 2.5 * v, 0.9); tone("sine", 120, 35, 1.0 * v, 0.6); }, // explosion
+		v => { tone("square", 95, 70, 0.3 * v, 0.1); tone("square", 85, 60, 0.3 * v, 0.1, 0.12); }, // trapdoor
+		v => { tone("square", 220, 220, 0.18 * v, 0.12); tone("square", 165, 165, 0.18 * v, 0.25, 0.14); }, // denied
+		v => [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => tone("triangle", f, f, 0.35 * v, i == 6 ? 0.9 : 0.2, i * 0.11)), // finish
+		v => { tone("triangle", 520, 90, 0.5 * v, 0.9); tone("triangle", 390, 65, 0.4 * v, 0.9, 0.08); }, // outOfBounds
+	];
+	const lastPlayed = [];
+
+	// ---- webgl, see ../wasm/index.html ------------------------------------------------
+
+	const glObjects = [null]; // handle 0 = invalid
+	const glHold = o => glObjects.push(o) - 1;
+	// uniform locations are requested every frame, so the handles are reused
+	const uniformHandles = new Map();
+	const decoder = new TextDecoder();
+	const decode = (len, ptr) => decoder.decode(new Uint8Array(memory.buffer, ptr, len));
+	const floats = (len, ptr) => new Float32Array(memory.buffer, ptr, len);
+	function compileShader(type, code) {
+		const shader = gl.createShader(type);
+		gl.shaderSource(shader, code.trim());
+		gl.compileShader(shader);
+		if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+		return shader;
+	}
+	function resizeCanvas() {
+		const scale = Math.min(devicePixelRatio, 2);
+		const width = Math.max(1, Math.round(innerWidth * scale));
+		const height = Math.max(1, Math.round(innerHeight * scale));
+		if (glCanvas.width != width) glCanvas.width = width;
+		if (glCanvas.height != height) glCanvas.height = height;
+	}
+	function setText(id, text) {
+		if (element(id).textContent != text) element(id).textContent = text;
+	}
+
+	const importObject = {
+		env: {
+			getMemorySize: () => memory.buffer.byteLength,
+			growMemory: by => {
+				const bytesPerPage = 64 * 1024;
+				memory.grow((by + bytesPerPage) / bytesPerPage);
+				return memory.buffer.byteLength;
+			},
+			logString: (len, ptr) => console.log(decode(len, ptr)),
+			logInt: v => console.log(v),
+			logDouble: v => console.log(v),
+			getTime: () => performance.now(),
+			preciseTime: () => performance.now() / 1000,
+			abort: () => { throw new Error("aborted"); },
+			// eval of webassembly.d: only used for the messages of asserts and range errors,
+			// so just integers (0) and strings (1) as arguments and no return value
+			acquire: (returnType, moduleLen, modulePtr, codeLen, codePtr, argsLen, argsPtr) => {
+				const a = new Uint32Array(memory.buffer, argsPtr, argsLen * 3);
+				const args = [];
+				for (let i = 0; i < argsLen; i++) args.push(a[i * 3] == 1 ? decode(a[i * 3 + 2], a[i * 3 + 1]) : a[i * 3 + 1]);
+				new Function(...args.map((_, i) => "$" + i), decode(codeLen, codePtr))(...args);
+				return 0;
+			},
+			// exceptions are never thrown, the imports are only there for the cleanup code of destructors
+			__cpp_exception: new WebAssembly.Tag({ parameters: ["i32"] }),
+			_Unwind_CallPersonality: () => 0,
+			_d_eh_enter_catch: () => 0,
+			_Unwind_Resume: () => {},
+			memcmp: (a, b, n) => {
+				const x = new Uint8Array(memory.buffer, a, n);
+				const y = new Uint8Array(memory.buffer, b, n);
+				for (let i = 0; i < n; i++) {
+					if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+				}
+				return 0;
+			},
+			sin: Math.sin, cos: Math.cos,
+			startLoop: () => {
+				const tick = () => {
+					resizeCanvas();
+					exports.frame();
+					requestAnimationFrame(tick);
+				};
+				requestAnimationFrame(tick);
+			},
+			registerKey: (id, len, ptr) => { keyIds.set(decode(len, ptr), id); },
+			keyDown: id => keyState[id],
+
+			playSound: (id, volume, pitch) => {
+				if (!audio || !soundOn) return;
+				// contacts can bounce several times within a frame
+				if (audio.currentTime - (lastPlayed[id] ?? -1) < 0.04) return;
+				lastPlayed[id] = audio.currentTime;
+				sounds[id](volume, pitch);
+			},
+			rollingSound: speed => {
+				if (!audio) return;
+				rollGain.gain.setTargetAtTime(Math.min(speed / 15, 1.4) * 0.28, audio.currentTime, 0.04);
+				rollFilter.frequency.setTargetAtTime(90 + speed * 38, audio.currentTime, 0.04);
+			},
+
+			uiAddLevel: (index, nameLen, namePtr, descriptionLen, descriptionPtr, theme, par, gold) => {
+				levels[index] = { name: decode(nameLen, namePtr), description: decode(descriptionLen, descriptionPtr), theme, par, gold };
+			},
+			uiMessage: (len, ptr) => {
+				const box = element("message");
+				box.textContent = decode(len, ptr);
+				box.classList.remove("show");
+				void box.offsetWidth; // restarts the animation
+				if (len) box.classList.add("show");
+			},
+			uiHint: (len, ptr) => {
+				element("hint").textContent = decode(len, ptr);
+				element("hint").hidden = len == 0;
+			},
+			uiHud: (clock, frozen, gems, gemCount, powerup, active, activeTime) => {
+				if (mode == "menu") return;
+				setText("clock", formatTime(clock));
+				element("clock").classList.toggle("frozen", !!frozen);
+				setText("gems", gems + " / " + gemCount);
+				element("gems").hidden = gemCount == 0;
+				element("gems").classList.toggle("complete", gems == gemCount);
+				const box = element("powerup");
+				box.hidden = powerup < 0 && active < 0;
+				if (box.hidden) return;
+				const name = powerupNames[powerup >= 0 ? powerup : active];
+				const note = powerup >= 0 ? "Click or E to use" : "Active";
+				if (box.children[0].textContent != name) box.children[0].textContent = name;
+				if (box.children[1].textContent != note) box.children[1].textContent = note;
+				element("active").hidden = active < 0;
+				element("active").style.backgroundSize = Math.max(0, activeTime * 100).toFixed(1) + "% 100%";
+			},
+			uiResult: time => showResult(time),
+
+			// the canvas always has the size of the window, the parameters are not used
+			glInit: (width, height) => {
+				glCanvas = document.createElement("canvas");
+				document.body.prepend(glCanvas);
+				gl = glCanvas.getContext("webgl2", { antialias: true, alpha: false, powerPreference: "high-performance" });
+				if (!gl) throw new Error("WebGL2 not supported");
+				resizeCanvas();
+				glCanvas.addEventListener("contextmenu", e => e.preventDefault());
+				glCanvas.addEventListener("mousedown", e => {
+					if (mode != "play") return;
+					if (!document.pointerLockElement) lockPointer();
+					else if (e.button == 0) exports.useItem();
+				});
+			},
+			glGetWidth: () => glCanvas.width,
+			glGetHeight: () => glCanvas.height,
+			glViewport: (x, y, w, h) => gl.viewport(x, y, w, h),
+			// 0 = no depth test, 1 = greater or equal
+			glDepthMode: mode => {
+				if (mode == 0) { gl.disable(gl.DEPTH_TEST); return; }
+				gl.enable(gl.DEPTH_TEST);
+				gl.depthFunc(gl.GEQUAL);
+			},
+			glDepthWrite: on => gl.depthMask(!!on),
+			// 0 = off, 1 = alpha, 2 = add
+			glBlend: mode => {
+				if (mode == 0) { gl.disable(gl.BLEND); return; }
+				gl.enable(gl.BLEND);
+				if (mode == 1) gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+				else gl.blendFunc(gl.ONE, gl.ONE);
+			},
+			glUniform1i: (loc, v) => gl.uniform1i(glObjects[loc], v),
+			glUniform1f: (loc, v) => gl.uniform1f(glObjects[loc], v),
+			glUniform2f: (loc, x, y) => gl.uniform2f(glObjects[loc], x, y),
+			glUniform3f: (loc, x, y, z) => gl.uniform3f(glObjects[loc], x, y, z),
+			glUniformMatrix4fv: (loc, len, ptr) => gl.uniformMatrix4fv(glObjects[loc], false, floats(len, ptr)),
+			glCreateDepthTexture: size => {
+				const t = gl.createTexture();
+				gl.bindTexture(gl.TEXTURE_2D, t);
+				gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, size, size);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.GEQUAL);
+				return glHold(t);
+			},
+			glCreateDepthFramebuffer: texture => {
+				const f = gl.createFramebuffer();
+				gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+				gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, glObjects[texture], 0);
+				gl.drawBuffers([gl.NONE]);
+				if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) != gl.FRAMEBUFFER_COMPLETE) throw new Error("framebuffer incomplete");
+				return glHold(f);
+			},
+			glBindFramebuffer: h => gl.bindFramebuffer(gl.FRAMEBUFFER, glObjects[h]),
+			glBindTexture: (unit, h) => {
+				gl.activeTexture(gl.TEXTURE0 + unit);
+				gl.bindTexture(gl.TEXTURE_2D, glObjects[h]);
+			},
+			glCreateProgram: (vsLen, vsPtr, fsLen, fsPtr) => {
+				const program = gl.createProgram();
+				gl.attachShader(program, compileShader(gl.VERTEX_SHADER, decode(vsLen, vsPtr)));
+				gl.attachShader(program, compileShader(gl.FRAGMENT_SHADER, decode(fsLen, fsPtr)));
+				gl.linkProgram(program);
+				if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+				return glHold(program);
+			},
+			glUseProgram: h => gl.useProgram(glObjects[h]),
+			glGetUniformLocation: (h, len, ptr) => {
+				const key = h + " " + decode(len, ptr);
+				let handle = uniformHandles.get(key);
+				if (handle === undefined) {
+					handle = glHold(gl.getUniformLocation(glObjects[h], decode(len, ptr)));
+					uniformHandles.set(key, handle);
+				}
+				return handle;
+			},
+			glCreateBuffer: () => glHold(gl.createBuffer()),
+			glBindBuffer: h => gl.bindBuffer(gl.ARRAY_BUFFER, glObjects[h]),
+			glBufferData: (len, ptr) => gl.bufferData(gl.ARRAY_BUFFER, floats(len, ptr), gl.DYNAMIC_DRAW),
+			glEnableVertexAttribArray: loc => gl.enableVertexAttribArray(loc),
+			glVertexAttribPointerInterleaved: (loc, size, stride, offset) => gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride * 4, offset * 4),
+			glClearColor: (r, g, b, a) => gl.clearColor(r, g, b, a),
+			glClearDepth: d => gl.clearDepth(d),
+			glClear: () => gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT),
+			glDrawTriangles: (first, count) => gl.drawArrays(gl.TRIANGLES, first, count),
+		}
+	};
+	const bytes = Uint8Array.from(atob(wasmBase64), c => c.charCodeAt(0));
+	WebAssembly.instantiate(bytes, importObject).then(result => {
+		exports = result.instance.exports;
+		memory = exports.memory;
+		exports._start();
+		selected = Math.max(0, levels.findIndex(level => bestTimes[level.name] === undefined));
+		openMenu();
+	});
+</script>
+</body>
+</html>

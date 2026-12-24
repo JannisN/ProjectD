@@ -1,0 +1,29 @@
+#version 450
+// Only the plaquettes (0: spatial, 1: temporal, Re tr / 3), cheaper than measure.comp because it runs after every update.
+#extension GL_GOOGLE_include_directive : enable
+#include "su3.glsl"
+
+shared vec2 parts[64];
+
+void main() {
+	uint site = gl_GlobalInvocationID.x;
+	vec2 r = vec2(0);
+	if (site < siteCount()) {
+		uvec4 x = sitePosition(site);
+		for (uint mu = 0; mu < 3; mu++) {
+			for (uint nu = mu + 1; nu < 4; nu++) {
+				float p = reTrace(plaquette(x, mu, nu)) / 9.0;
+				if (nu == 3) r.y += p; else r.x += p;
+			}
+		}
+	}
+	parts[gl_LocalInvocationIndex] = r;
+	barrier();
+	if (gl_LocalInvocationIndex == 0) {
+		vec2 s = vec2(0);
+		for (int i = 0; i < 64; i++) s += parts[i];
+		uint o = pc.offset + 2 * gl_WorkGroupID.x;
+		sums[o] = s.x;
+		sums[o + 1] = s.y;
+	}
+}

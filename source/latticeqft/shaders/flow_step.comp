@@ -1,0 +1,22 @@
+#version 450
+// Second half of a gradient flow stage: V <- exp(K) V
+#extension GL_GOOGLE_include_directive : enable
+#include "su3.glsl"
+
+void main() {
+	uint site = gl_GlobalInvocationID.x;
+	if (site >= siteCount()) return;
+	uint directions = pc.flags == 1 ? 3 : 4;
+	for (uint mu = 0; mu < directions; mu++) {
+		uint i = 2 * (4 * site + mu);
+		vec4 k0 = force[i], k1 = force[i + 1];
+		Mat k;
+		k.re = mat3(0, -k0.x, -k0.z, k0.x, 0, -k1.x, k0.z, k1.x, 0);
+		k.im = mat3(k1.z, k0.y, k0.w, k0.y, k1.w, k1.y, k0.w, k1.y, -k1.z - k1.w);
+		// Taylor series (Horner), |K| is small. Exact to single precision for the step sizes used.
+		Mat v = loadLink(site, mu);
+		Mat r = v;
+		for (int n = 7; n >= 1; n--) r = add(v, scale(mul(k, r), 1.0 / float(n)));
+		storeLink(site, mu, r);
+	}
+}

@@ -1,0 +1,26 @@
+#version 450
+// Polyakov loop: trace of the product of all links in the time direction, one per point in space.
+#extension GL_GOOGLE_include_directive : enable
+#include "su3.glsl"
+
+shared vec2 parts[64];
+
+void main() {
+	uint i = gl_GlobalInvocationID.x;
+	vec2 r = vec2(0);
+	if (i < pc.size.x * pc.size.y * pc.size.z) {
+		uvec4 x = sitePosition(i);
+		Mat p = link(x, 3);
+		for (x.w = 1; x.w < pc.size.w; x.w++) p = mul(p, link(x, 3));
+		r = vec2(reTrace(p), imTrace(p)) / 3.0;
+	}
+	parts[gl_LocalInvocationIndex] = r;
+	barrier();
+	if (gl_LocalInvocationIndex == 0) {
+		vec2 s = vec2(0);
+		for (int i = 0; i < 64; i++) s += parts[i];
+		uint o = pc.offset + 2 * gl_WorkGroupID.x;
+		sums[o] = s.x;
+		sums[o + 1] = s.y;
+	}
+}

@@ -1,0 +1,10 @@
+#version 450
+// Cold start: every link is the unit matrix.
+#extension GL_GOOGLE_include_directive : enable
+#include "su3.glsl"
+
+void main() {
+	uint site = gl_GlobalInvocationID.x;
+	if (site >= siteCount()) return;
+	for (uint mu = 0; mu < 4; mu++) storeLink(site, mu, identity());
+}

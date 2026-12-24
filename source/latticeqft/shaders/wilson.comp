@@ -1,0 +1,52 @@
+#version 450
+// Wilson loops W(R, T) for R = 1..8 along the spatial direction pc.mu and T = 1..6 in time.
+#extension GL_GOOGLE_include_directive : enable
+#include "su3.glsl"
+
+const uint maxR = 8, maxT = 6; // same as in simulation.d
+
+shared float parts[64][maxR * maxT];
+
+void main() {
+	uint site = gl_GlobalInvocationID.x;
+	uint me = gl_LocalInvocationIndex;
+	if (site < siteCount()) {
+		uvec4 x = sitePosition(site);
+		// lines in time from x, and lines in space from x + t for every t
+		Mat time[maxT];
+		Mat space[maxT + 1];
+		uvec4 y = x;
+		Mat line = identity();
+		for (uint t = 0; t < maxT; t++) {
+			line = mul(line, link(y, 3));
+			time[t] = line;
+			y = up(y, 3);
+		}
+		for (uint t = 0; t <= maxT; t++) space[t] = identity();
+		uvec4 end = x;
+		for (uint r = 0; r < maxR; r++) {
+			y = end;
+			for (uint t = 0; t <= maxT; t++) {
+				space[t] = mul(space[t], link(y, pc.mu));
+				y = up(y, 3);
+			}
+			end = up(end, pc.mu);
+			y = end;
+			Mat side = space[0]; // space(x) time(x + r)
+			for (uint t = 0; t < maxT; t++) {
+				side = mul(side, link(y, 3));
+				y = up(y, 3);
+				parts[me][r * maxT + t] = scalar(side, mul(time[t], space[t + 1])) / 3.0;
+			}
+		}
+	} else {
+		for (uint i = 0; i < maxR * maxT; i++) parts[me][i] = 0;
+	}
+	barrier();
+	// invocation i sums the i-th loop
+	if (me < maxR * maxT) {
+		float s = 0;
+		for (int i = 0; i < 64; i++) s += parts[i][me];
+		sums[pc.offset + maxR * maxT * gl_WorkGroupID.x + me] = s;
+	}
+}

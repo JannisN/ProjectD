@@ -1,0 +1,25 @@
+#version 450
+// First half of a gradient flow stage: K <- a Z(V) + b K for all links, Z = -(gradient of the Wilson action).
+// flags = 1: only spatial links and staples, which smears the spatial links for the Wilson loops.
+#extension GL_GOOGLE_include_directive : enable
+#include "su3.glsl"
+
+void main() {
+	uint site = gl_GlobalInvocationID.x;
+	if (site >= siteCount()) return;
+	uvec4 x = sitePosition(site);
+	uint directions = pc.flags == 1 ? 3 : 4;
+	for (uint mu = 0; mu < directions; mu++) {
+		Mat z = algebra(mul(loadLink(site, mu), staples(x, mu, directions)));
+		// 3 complex numbers above the diagonal and 2 imaginary ones on it
+		vec4 k0 = -pc.a * vec4(z.re[1][0], z.im[1][0], z.re[2][0], z.im[2][0]);
+		vec4 k1 = -pc.a * vec4(z.re[2][1], z.im[2][1], z.im[0][0], z.im[1][1]);
+		uint i = 2 * (4 * site + mu);
+		if (pc.b != 0.0) { // the buffer is not initialized before the first stage
+			k0 += pc.b * force[i];
+			k1 += pc.b * force[i + 1];
+		}
+		force[i] = k0;
+		force[i + 1] = k1;
+	}
+}
