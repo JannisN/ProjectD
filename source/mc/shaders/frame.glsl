@@ -13,7 +13,7 @@ layout(set = 0, binding = FRAME_BINDING, std140) uniform Frame {
 	uvec4 settings; // x: 1 = discard the history, y: maximum history length, z: blocks that a texture covers (detail.glsl), w: features
 	uvec4 target; // x, y: size of the output image, z: 1 = discard the anti aliasing history, w: 1 = path traced
 	vec4 jitter; // xy: offset of the image in pixels, zw: that of the last frame
-	vec4 limits; // x: length of the longest ray, y: a frame of the reference picture counts this much
+	vec4 limits; // x: length of the longest ray, z: the averages of the radiance cache count this much less (1: no change)
 	ivec4 grid; // the first cell of the light grid, see lights.glsl
 	uvec4 changes[2]; // chunks that have changed, see cache.glsl
 	mat4 viewProj; // with the jitter

@@ -256,7 +256,7 @@ The cache remembers how much light arrives at the surfaces of the blocks, so tha
 | One value per block face, or several? | Depends on the distance to the camera. Closer than 16 blocks $2\times2=4$ values per face, up to 32 blocks one, up to 64 blocks one for $2\times2$ faces, beyond that one for $4\times4$ faces |
 | Is there a gradient, or a direction? | No. A cell is one constant color. That it looks smooth comes from reading at a random place nearby (section 6.7). A direction is not needed because all surfaces are matt |
 | Is it the light at the center of the cell or at its corners? | Neither. It is the average over all the points of the cell that paths happened to hit, so roughly the mean over its area |
-| Does every face of the world have an entry? | No. An entry is made when a path hits the cell, and freed about 120 frames after the last hit. Faces that no path reaches cost nothing |
+| Does every face of the world have an entry? | No. An entry is made when a path hits the cell, and freed 600 frames after the last hit (120 where the table is crowded). Faces that no path reaches cost nothing |
 | Where is it? | In one buffer of 8 MiB on the graphics card, a hash table with $2^{18}=262144$ entries of 32 bytes. The processor never sees its contents |
 | Do both sides of a wall share a value? | Not where the cells are small: the side of the block is a part of the key (exception in section 6.9) |
 
@@ -349,17 +349,36 @@ A path costs at most 8 rays, two per point (and one more if there is no entry at
 
 ### 6.6 Resolve: from samples to the average
 
-`cache_resolve.comp` goes over the **whole table** in every frame, one thread per entry, 4096 groups of 64. No other thread touches the entry, so no atomics are needed. For an entry that is not free, with $k$ samples in `sum`:
+`cache_resolve.comp` goes over the **whole table** in every frame, one thread per entry, 4096 groups of 64. Only this thread writes to the entry (others at most look whether it is free), so no atomics are needed. For an entry that is not free, with $k$ samples in `sum`:
 
 $$
-N'=\min(N,\,N_\text{max}),\qquad C\leftarrow\frac{N'\,C+\sum S/4096}{N'+k},\qquad N\leftarrow\min(N'+k,\,128)
+N'=\min(N,\,N_\text{max}),\qquad C\leftarrow\frac{N'\,C+\sum S/4096}{N'+k},\qquad N\leftarrow\min(N'+k,\,32768)
 $$
 
-and `sum` goes back to 0. As long as $N<128$ this is the exact mean of all samples so far. After that old ones fade away: each frame replaces the part $k/(128+k)$, a cell with 10 samples per frame forgets half of the past within 9 frames, one with a single sample every 5 frames needs 450.
-$N_\text{max}$ is 128, or 6 near a change (section 6.8).
+and `sum` goes back to 0. Until $N$ reaches the limit this is the exact mean of all samples so far, after that old ones fade away. **The limit decides how long the average is:**
 
-**Freeing.** Without samples in this frame and for more than 120 frames before, `check` and `light` become 0. *Reading* does not count as use, only new samples do. This way the table gets rid of cells that have fallen out of reach, and of those with a size that does not fit any more: when the camera comes closer than 16 blocks to a face,
-its 4 small cells are new entries that start from nothing, and the large one expires 2 seconds later (at 60 frames per second). There is no transfer of light between the sizes.
+$$
+N_\text{max}=\begin{cases}6 & \text{near a change (section 6.8)}\\ \max(128,\;32\,k) & \text{otherwise}\end{cases}
+$$
+
+- *Cells with many samples* ($k\ge4$) are averaged over 32 **frames**: each frame replaces $\frac1{33}$ of the value, half of the past is forgotten after 23 frames.
+- *Cells with few samples* are averaged over 128 **samples**, however long that takes.
+- Without samples in a frame nothing changes.
+
+Until this rule existed the limit was 128 samples for every cell. A cell 2 blocks away gets about 1700 samples per frame, so only 7 % of its old value survived each frame: it was practically calculated anew all the time and **flickered**. The filters cannot remove that, since a whole cell is wrong by the same amount. In a simulation of this formula with random light (a sample spreads by 1.7 times its mean) the value changed from one frame to the next by
+
+| samples per frame | limit 128 samples | limit 32 frames |
+|---|---|---|
+| 1700 | 5.4 % | 0.2 % |
+| 100 | 8.6 % | 0.6 % |
+| 27 | 6.4 % | 1.3 % |
+
+The price: a change that nobody reports (section 6.8), like the shadow of an animal, needs about 50 to 75 frames until 90 % of it have arrived in the bounced light.
+
+**The sun** moves all the time. Every 1.8 degrees, about every 6 seconds, $N$ is halved in all entries (`frame.limits.z`), but not below the 4 samples that make an entry usable. For cells with many samples that means nothing. In those that are seldom hit it keeps the light from being that of an earlier hour: they follow about 6 to 11 seconds behind.
+
+**Freeing.** An entry without a sample for more than 600 frames is freed, `check` and `light` become 0. If the table is crowded at this place, that is if the entry belongs to a row of at least 4 taken ones, where a new cell might find no room, 120 frames are enough. *Reading* does not count as use, only new samples do. This way the table gets rid of cells that have fallen out of reach, and of those with a size that does not fit any more: when the camera comes closer than 16 blocks to a face,
+its 4 small cells are new entries that start from nothing, and the large one expires later. There is no transfer of light between the sizes. The long time is for cells that only a rare bounce hits: if they were freed in between, rays would find their light at one time and only the darker direct light at another, which flickers as well.
 
 ### 6.7 Reading
 
@@ -379,7 +398,7 @@ The probability to land in a neighbour is the share of the shifted square that c
 
 ### 6.8 When the world changes
 
-When a chunk is meshed again (a block was placed or broken, or the chunk has just been loaded), the renderer notes it. Up to 8 chunks fit into the `changes` of the frame uniform, one `uint` each:
+When a block in a chunk has changed (`Chunk.blocksChanged`) the renderer notes the chunk as soon as it gets the new mesh. Chunks that are meshed for another reason do not count, because they were only just loaded or because a neighbour has changed. This matters: a single block can cause the meshes of 9 chunks to be made again, and as only 8 fit into the list, that would affect the whole table every time. Up to 8 chunks fit into the `changes` of the frame uniform, one `uint` each:
 
 | bits | meaning |
 |---|---|
@@ -388,14 +407,13 @@ When a chunk is meshed again (a block was placed or broken, or the chunk has jus
 | 2 | wide: reaches 2 chunks instead of 1, set when lamps were added or removed |
 | 8-13, 16-21 | chunk $x$, $z$, both $\bmod\,64$ |
 
-The resolve pass compares them with the chunk in `check` (this is what the 12 bits are for) and limits $N$ to 6 for all entries within reach. The old light is not deleted: it stays visible, but the next few samples outweigh it. Bit 1 is set if there are more than 8 changes, when the history is reset
-(teleport, settings), and whenever the sun has moved by 1.8 degrees since the last time, about every 6 seconds.
+The resolve pass compares them with the chunk in `check` (this is what the 12 bits are for) and limits $N$ to 6 for all entries within reach. The old light is not deleted: it stays visible, but the next few samples outweigh it. Bit 1 is set if there are more than 8 changes, when the history is reset (teleport, settings), and when the sun jumps by more than 1.8 degrees within a frame, that is after `/time`.
 
 ### 6.9 Limits
 
 - The value is an average over the area of a cell and over time: shadows that are smaller than half a block do not exist in bounced light, and it reacts more slowly than direct light.
 - From 32 blocks on a cell is larger than a block. Then it can span surfaces on both sides of a thin wall that stands on them, for example the floor inside and outside of a house, and mix their light.
-- `light` has 16 bit floats with 11 significant bits. With $N=128$ a single sample that differs from the average by less than 3 to 6 % can change nothing.
+- `light` has 16 bit floats with 11 significant bits. If one frame replaces a share $a$ of the value, a difference below about $1/(2048\,a)$ to $1/(4096\,a)$ can get lost: 3 to 6 % for a single sample in 128, 1 to 2 % with the 32 frames.
 - $2^{18}$ entries are 65536 faces at the finest size. How full the table is can be seen in `/debug table`.
 
 ## 7. What changed (*switch* `changes`)
@@ -728,12 +746,13 @@ What could still be done is in [section 17](#17-possible-future-updates).
 | distance into the block for the key of the cache | 0.02 | `cache.glsl` |
 | cells of the light grid, lamps in each | $32\times8\times32$, 32 | `lights.d`, `lights.glsl` |
 | pixels that update the cache | 1 of 25, 4 hits | `cache_update.comp` |
-| samples of a cache entry, after a change | 128, 6 | `cache_resolve.comp` |
+| length of the average of a cache entry | 32 frames, but at least 128 samples | `cache_resolve.comp` |
+| the same near a change | 6 samples | `cache_resolve.comp` |
 | entries of the cache, places that are tried | $2^{18}$, 4 | `gpu_data.d`, `cache.glsl` |
 | size of a cell | 0.5, 1, 2, 4 blocks, limits at 16, 32, 64 | `cache.glsl` |
 | samples that an entry needs to be read | 4 | `cache.glsl` |
-| frames until an unused entry is freed | 120 | `cache_resolve.comp` |
-| angle of the sun after which the cache adapts | $\cos=0.9995$ | `renderer.d` |
+| frames until an unused entry is freed, where it is crowded | 600, 120 | `cache_resolve.comp` |
+| angle of the sun after which the samples of the cache count half | $\cos=0.9995$ | `renderer.d` |
 | tolerance for distance, normal | 5 % + 0.05, 0.85 | `common.glsl` |
 | longest history | 64 | `renderer.d` |
 | the same for direct light near the sun, in motion | 4 | `temporal.comp` |
@@ -764,8 +783,8 @@ The brightness is a factor for everything that shows light, `/debug indirect 5` 
 | `rays` | what the acceleration structure contains, seen from the camera: one color per mesh, glowing things are white. Water and the held gun are missing on purpose | g-buffer |
 | `cache` | value of the cell under each pixel. Dark magenta: no entry | resolve |
 | `cachesmooth` | mean of 32 readings with `readCache`, which is what the bounced rays see on average. Magenta: always fewer than 4 samples | resolve |
-| `samples` | $N$ of the entry, blue: few, over green and yellow to red: 128. More in 16.2 | resolve |
-| `age` | frames since the last sample, red: 120, about to be freed | resolve |
+| `samples` | $N$ of the entry, blue: few, over green and yellow to red: 128 or more. More in 16.2 | resolve |
+| `age` | frames since the last sample, red: 600. Entries at crowded places are freed from 120 on (blue-green) | resolve |
 | `cells` | a random color per entry: the size and the borders of the cells | resolve |
 | `table` | the buffer itself, $512\times512$ entries in the order in which they are in memory (stretched to the screen). Dark blue: free | resolve |
 | `lamps` | how many lamps are in the list of the grid cell, red: 32 | direct |
@@ -832,7 +851,7 @@ The view shows, for the cell of the radiance cache under each pixel, **how many 
 | blue | 0 to about 20 | new cell, or its light has just changed. Below 4 it is not used at all, the ray calculates the direct light instead |
 | green | about 43 | |
 | yellow | about 86 | |
-| red | 128 | full. New samples keep coming and push out the old ones |
+| red | 128 and more | enough. Cells with many samples per frame go on, up to 33 times that number |
 | dark magenta | | no entry: nothing has hit the cell yet, the thing moves, or the table had no free place |
 | black | | sky, or something that glows |
 
@@ -841,8 +860,8 @@ The more samples, the less noise is in the light that the cache gives to the ray
 - **Squares** are the cells, half a block close by and larger further away. At 16, 32 and 64 blocks the size changes, and the ring moves with the camera. A cell that gets another size starts from 0, so there is often a blue seam at these distances.
 - **Red after a few frames** is the normal state of what is in view. At 1920 x 1080 a face seen straight on gets about 1700 paths per frame and cell from 2 blocks away, and still 27 just before each change of size, the reason for the growing cells. 128 samples are there after 1 to 6 frames. Surfaces seen at a flat angle cover fewer pixels and take longer.
 - **Blue at the edge of the screen** while turning: these surfaces have just come into view. What lies behind the camera is only hit by bounces.
-- **Blue around a block that was placed or broken**: the average counts as only 6 samples in the chunk and its neighbours, so that new light replaces the old quickly (section 6.8).
-- **Everything turns blue for a moment about every 6 seconds**: the sun has moved by 1.8 degrees, and the whole cache is told to adapt. `MC_TIME` stops the sun and with it this effect.
+- **Blue around a block that was placed or broken**: the average counts as only 6 samples in the chunk and its neighbours, so that new light replaces the old quickly (section 6.8). A chunk that is only loaded does not cause this.
+- **Everything turns blue for a moment** after a teleport, a change of the settings or `/time`. The normal movement of the sun only halves the numbers every 6 seconds, which is visible in cells that are seldom hit.
 
 ### 16.3 `changes` and `changesraw`
 
@@ -872,7 +891,7 @@ It is not the difference between two pictures. For one pixel in $3\times3$ the *
 
 Without it a lamp that was switched off would stay visible for about a second as an afterglow. The price is noise: where the view lights up, `framesdirect` turns dark, `averagedirect` is noisy again, and the wide iterations of the filter take over until enough frames are there.
 
-What one sees: a torch that is placed gives red where it shines directly and green around it, for a frame or a few. The shadow of an animal that walks by is a red outline at its edges. Weak green flicker can come from the cache, whose averages change a little in every frame. Always black are the sky, things that glow, things that move, and surfaces that were not visible in the last frame, since there is nothing to compare with (these start without a history anyway). Everything is black with `/tracing changes` off.
+What one sees: a torch that is placed gives red where it shines directly and green around it, for a frame or a few. The shadow of an animal that walks by is a red outline at its edges. Weak green flicker can come from the cache, whose averages still change a little in every frame. Always black are the sky, things that glow, things that move, and surfaces that were not visible in the last frame, since there is nothing to compare with (these start without a history anyway). Everything is black with `/tracing changes` off.
 
 It has nothing to do with the *radiance cache* and its own list of changed chunks (section 6.8): this one works per pixel and controls the history, that one works per chunk and controls the cache.
 

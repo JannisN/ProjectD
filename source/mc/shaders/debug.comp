@@ -76,7 +76,7 @@ vec3 rays(ivec2 pixel) {
 // one entry of the cache
 vec3 entryColor(uint what, uint at) {
 	if (what == showCells) return randomColor(cache[at].check ^ at);
-	if (what == showAge) return heat(float(frame.misc.x - cache[at].used) / 120.0);
+	if (what == showAge) return heat(float(frame.misc.x - cache[at].used) / 600.0);
 	vec4 e = readEntry(at);
 	return what == showSamples ? heat(e.a / 128.0) : lightColor(e.rgb);
 }

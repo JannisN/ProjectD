@@ -76,7 +76,7 @@ Without the cache the room only has 62 % of its brightness and the dungeon 90 %:
 - **Reuse of the lamp choice exists but is off**, see 0.2. It uses the balance heuristic instead of dividing by the sum of all $M$, so it is not biased.
 - **Memory** went down much less than proposed (120 instead of 68 bytes): direct and indirect light need a history, moments and filter images each.
 - **Direct light averages only 4 frames in motion** and is not fed back into its history. Otherwise thin shadows vanish. This was not in the proposal and mattered more than the blue noise.
-- The cache has $2^{18}$ entries (8 MiB) instead of $2^{20}$, averages 128 samples instead of 32 frames, and limits entries near changes to 6 samples.
+- The cache has $2^{18}$ entries (8 MiB) instead of $2^{20}$, averages 128 samples instead of 32 frames (later changed to 32 frames, but at least 128 samples, because cells near the camera flickered), and limits entries near changes to 6 samples.
 - Lamps are boxes with up to 6 visible sides instead of single faces, which also describes torches.
 
 ### 0.5 Afterwards: less noise from lamps

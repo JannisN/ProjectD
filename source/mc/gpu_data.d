@@ -43,7 +43,7 @@ struct FrameParams {
 	uint[4] settings; // discard history, maximum history length, blocks that a texture covers, features
 	uint[4] target; // size of the output image, discard the anti aliasing history, path traced
 	float[4] jitter; // now, in the last frame
-	float[4] limits; // length of the longest ray
+	float[4] limits; // length of the longest ray, unused, factor for the samples in the radiance cache
 	int[4] grid; // first cell of the light grid
 	uint[8] changes; // see GpuChange
 	Mat4 viewProj; // with jitter

@@ -390,6 +390,7 @@ struct Chunk {
 	int cx, cz;
 	// the mesh has to be rebuilt (only used by the client)
 	bool meshDirty = true;
+	bool blocksChanged; // since the last mesh. Not set if only a neighbour has changed or was loaded (client only)
 	// renderer data (client only), owned by the renderer
 	void* mesh;
 	void* waterMesh;
@@ -496,6 +497,7 @@ struct World {
 		ubyte old = c.get(lx, y, lz);
 		c.set(lx, y, lz, block);
 		markDirty(cx, cz);
+		if (old != block) c.blocksChanged = true;
 		// light reaches up to 15 blocks far
 		if (blocksLight(old) != blocksLight(block) || lightEmission(old) != lightEmission(block)
 				|| (old == Block.water) != (block == Block.water) || isLeaves(old) != isLeaves(block)) {

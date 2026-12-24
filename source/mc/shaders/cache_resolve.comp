@@ -13,11 +13,17 @@ float nextFloat() { return 0.0; }
 #define CACHE_ACCESS
 #include "cache.glsl"
 
-const float longest = 128.0; // samples that the average is made of at most
-const float changed = 6.0; // the same near a change
+// How long the average is. Cells that get many samples are averaged over a number of frames. If only samples were counted
+// those near the camera, with hundreds of them, would forget everything in each frame, and flicker
+const float averageFrames = 32.0;
+const float averageSamples = 128.0; // at least, for cells that are seldom hit
+const float changed = 6.0; // samples near a change
+const float mostSamples = 32768.0; // (what a 16 bit float can hold)
+// frames without a sample until an entry is freed, the second one where the table is crowded
+const uint keepFrames = 600u, keepCrowded = 120u;
 
-// how many samples may the old average count as?
-float limitFor(uint check) {
+// how many samples may the old average count as? count: samples of this frame
+float limitFor(uint check, uint count) {
 	ivec2 chunk = ivec2(check & 63u, (check >> 6) & 63u);
 	for (int i = 0; i < 8; i++) {
 		uint c = frame.changes[i / 4][i % 4];
@@ -28,7 +34,15 @@ float limitFor(uint check) {
 		int reach = (c & 4u) != 0u ? 2 : 1;
 		if (max(d.x, d.y) <= reach) return changed;
 	}
-	return longest;
+	return count == 0u ? mostSamples : max(averageSamples, averageFrames * float(count));
+}
+
+// are all the places taken that one of the keys around here could have?
+bool crowded(uint at) {
+	uint taken = 1u;
+	for (uint i = 1u; i < cacheTries && cache[(at + i) & (cacheSize - 1u)].check != 0u; i++) taken++;
+	for (uint i = 1u; i < cacheTries && cache[(at - i) & (cacheSize - 1u)].check != 0u; i++) taken++;
+	return taken >= cacheTries;
 }
 
 void main() {
@@ -36,17 +50,20 @@ void main() {
 	uint check = cache[at].check;
 	if (check == 0u) return;
 	uint count = cache[at].sum[3];
-	if (count == 0u && frame.misc.x - cache[at].used > 120u) {
+	uint unused = frame.misc.x - cache[at].used;
+	if (count == 0u && (unused > keepFrames || (unused > keepCrowded && crowded(at)))) {
 		cache[at].check = 0u;
 		cache[at].light = uvec2(0u);
 		return;
 	}
 	vec4 old = vec4(unpackHalf2x16(cache[at].light.x), unpackHalf2x16(cache[at].light.y));
-	old.a = min(old.a, limitFor(check));
+	// the light of the sun changes slowly all the time (but do not make entries unusable)
+	old.a = max(old.a * frame.limits.z, min(old.a, cacheEnough));
+	old.a = min(old.a, limitFor(check, count));
 	if (count > 0u) {
 		vec3 light = vec3(cache[at].sum[0], cache[at].sum[1], cache[at].sum[2]) / (4096.0 * float(count));
 		float all = old.a + float(count);
-		old = vec4(mix(old.rgb, light, float(count) / all), min(all, longest));
+		old = vec4(mix(old.rgb, light, float(count) / all), min(all, mostSamples));
 		for (int i = 0; i < 4; i++) cache[at].sum[i] = 0u;
 	}
 	cache[at].light = uvec2(packHalf2x16(old.xy), packHalf2x16(old.zw));

@@ -101,7 +101,7 @@ private struct MeshJob {
 	uint count;
 	Light* lamps;
 	uint lampCount;
-	bool isChunk;
+	bool isChunk, blocksChanged;
 	int cx, cz;
 }
 
@@ -211,9 +211,10 @@ struct RenderThread {
 	}
 
 	// the blocks of a chunk and what glows there
-	MeshHandle createChunk(const(Vertex)[] vertices, const(Light)[] lamps, int cx, int cz) {
+	MeshHandle createChunk(const(Vertex)[] vertices, const(Light)[] lamps, int cx, int cz, bool blocksChanged) {
 		MeshJob job;
 		job.isChunk = true;
+		job.blocksChanged = blocksChanged;
 		job.cx = cx;
 		job.cz = cz;
 		if (lamps.length > 0) {
@@ -325,7 +326,7 @@ struct RenderThread {
 					continue;
 				}
 				renderer.createMesh(j.handle, j.vertices[0 .. j.count]);
-				if (j.isChunk) renderer.chunkChanged(j.handle, j.lamps[0 .. j.lampCount], j.cx, j.cz);
+				if (j.isChunk) renderer.chunkChanged(j.handle, j.lamps[0 .. j.lampCount], j.cx, j.cz, j.blocksChanged);
 				discard(j);
 			}
 			uint uploads = cast(uint) work.count;

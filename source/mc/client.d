@@ -1193,7 +1193,8 @@ struct App {
 				budget--;
 				meshChunk(net.world, c, lightEngine, meshBuilder, waterBuilder, lamps);
 				dropMeshes(c);
-				c.mesh = cast(void*) cast(size_t) render.createChunk(meshBuilder.slice(), lamps.slice(), c.cx, c.cz);
+				c.mesh = cast(void*) cast(size_t) render.createChunk(meshBuilder.slice(), lamps.slice(), c.cx, c.cz, c.blocksChanged);
+				c.blocksChanged = false;
 				c.waterMesh = cast(void*) cast(size_t) render.createMesh(waterBuilder.slice());
 				c.meshDirty = false;
 			}

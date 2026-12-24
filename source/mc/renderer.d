@@ -166,8 +166,9 @@ struct Renderer {
 	private LightGrid grid;
 	private uint[8] changes; // chunks
 	private uint changeCount;
-	private bool everythingChanged = true, lampsChanged;
-	private Vec3 lastSun;
+	private bool everythingChanged = true;
+	private bool meshesChanged; // any chunk, also those that are not in the list
+	private Vec3 lastSun, fadeSun; // in the last frame, and when the radiance cache was faded for the last time
 	private Reference reference;
 	private uint referenceSamples; // in the picture
 	private bool referenceSaved;
@@ -791,9 +792,11 @@ struct Renderer {
 		byHandle[handle] = createMeshWithCapacity(vertices.ptr, cast(uint) vertices.length, cast(uint) vertices.length);
 	}
 
-	// a mesh that was just created is the new version of a chunk
-	void chunkChanged(MeshHandle handle, const(Light)[] lamps, int cx, int cz) {
+	// A mesh that was just created is the new version of a chunk. blocksChanged: false if the chunk was only loaded, or
+	// meshed again because of a neighbour. Then the radiance cache does not have to forget anything
+	void chunkChanged(MeshHandle handle, const(Light)[] lamps, int cx, int cz, bool blocksChanged) {
 		if (!rtSupported) return;
+		meshesChanged = true;
 		GpuMesh* m = find(handle);
 		if (lamps.length > 0) {
 			m.lamps = cast(Light*) malloc(lamps.length * Light.sizeof);
@@ -801,6 +804,7 @@ struct Renderer {
 			m.lampCount = cast(uint) lamps.length;
 			foreach (ref l; lamps) grid.add(l);
 		}
+		if (!blocksChanged) return;
 		uint c = GpuChange.valid | (cx & 63) << 8 | (cz & 63) << 16;
 		foreach (known; changes[0 .. changeCount]) {
 			if (known == c) return;
@@ -1406,10 +1410,18 @@ struct Renderer {
 
 	// where the radiance cache has to forget what it knows
 	private void writeChanges(ref FrameParams params, Vec3 sun, bool resetHistory) {
-		if (resetHistory || dot(sun, lastSun) < 0.9995f) {
+		// 1.8 degrees. Within a single frame only if the time was changed. Otherwise that takes about 6 seconds, and then
+		// the old light counts half as much: cells that are seldom hit would keep that of an earlier hour
+		enum float sunStep = 0.9995f;
+		params.limits[2] = 1;
+		if (resetHistory || dot(sun, lastSun) < sunStep) {
 			everythingChanged = true;
-			lastSun = sun;
+			fadeSun = sun;
+		} else if (dot(sun, fadeSun) < sunStep) {
+			params.limits[2] = 0.5f;
+			fadeSun = sun;
 		}
+		lastSun = sun;
 		params.changes = 0;
 		if (everythingChanged) {
 			params.changes[0] = GpuChange.valid | GpuChange.everything;
@@ -1418,6 +1430,7 @@ struct Renderer {
 		}
 		grid.lightsChanged = false;
 		everythingChanged = false;
+		meshesChanged = false;
 		changeCount = 0;
 	}
 
@@ -1425,7 +1438,7 @@ struct Renderer {
 	private void prepareReference(ref Frame f, bool resetHistory) {
 		reference = settings.reference;
 		if (!settings.pathTracing || reference.samples == 0) return;
-		if (resetHistory || f.camera != prevCamera || changeCount > 0) {
+		if (resetHistory || f.camera != prevCamera || meshesChanged) {
 			referenceSamples = 0;
 			referenceSaved = false;
 		}
