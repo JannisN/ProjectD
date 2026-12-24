@@ -334,9 +334,9 @@ autocorrelation time, and with it the error, is itself only a rough estimate.
 
 - K. G. Wilson, *Confinement of quarks*, Phys. Rev. D 10 (1974) 2445
 - N. Cabibbo, E. Marinari, Phys. Lett. B 119 (1982) 387; A. Kennedy, B. Pendleton, Phys. Lett. B 156 (1985) 393
-- G. Boyd et al., *Thermodynamics of SU(3) lattice gauge theory*, [hep-lat/9602007](https://arxiv.org/abs/hep-lat/9602007): plaquettes (Table 4), β_c
-- S. Necco, R. Sommer, *The N_f = 0 heavy quark potential from short to intermediate distances*, [hep-lat/0108008](https://arxiv.org/abs/hep-lat/0108008): r₀/a
-- M. Lüscher, *Properties and uses of the Wilson flow in lattice QCD*, [arXiv:1006.4518](https://arxiv.org/abs/1006.4518): flow, integrator, t₀/a²
-- R. Harlander, T. Neumann, *The perturbative QCD gradient flow to three loops*, [arXiv:1606.03756](https://arxiv.org/abs/1606.03756): coefficient −0.982
-- M. Dalla Brida, A. Ramos, *The gradient flow coupling at high-energy and the scale of SU(3) Yang-Mills theory*, [arXiv:1905.05147](https://arxiv.org/abs/1905.05147): Λ
+- G. Boyd et al., *Thermodynamics of SU(3) lattice gauge theory*, [hep-lat/9602007](https://arxiv.org/abs/hep-lat/9602007): plaquettes (Table 4), $\beta_c$
+- S. Necco, R. Sommer, *The $N_f = 0$ heavy quark potential from short to intermediate distances*, [hep-lat/0108008](https://arxiv.org/abs/hep-lat/0108008): $r_0/a$
+- M. Lüscher, *Properties and uses of the Wilson flow in lattice QCD*, [arXiv:1006.4518](https://arxiv.org/abs/1006.4518): flow, integrator, $t_0/a^2$
+- R. Harlander, T. Neumann, *The perturbative QCD gradient flow to three loops*, [arXiv:1606.03756](https://arxiv.org/abs/1606.03756): coefficient $-0.982$
+- M. Dalla Brida, A. Ramos, *The gradient flow coupling at high-energy and the scale of SU(3) Yang-Mills theory*, [arXiv:1905.05147](https://arxiv.org/abs/1905.05147): $\Lambda$
 - J. Salmon et al., *Parallel random numbers: as easy as 1, 2, 3*, SC11: Philox

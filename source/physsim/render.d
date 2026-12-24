@@ -51,7 +51,7 @@ struct MeshRange { int first, count; }
 
 struct Renderer {
 	private Program background, object, softObject, shadow, softShadow, line, output;
-	private Program waterDepth, waterThickness, waterSmooth, waterNormal, water;
+	private Program waterDepth, waterThickness, waterSmooth, waterNormal, water, particle;
 	private int waterArray, waterBuffer;
 	private int depthTarget, smoothTarget, normalTarget, thicknessTarget, finalTarget;
 	private int waterWidth, waterHeight;
@@ -83,6 +83,7 @@ struct Renderer {
 		waterSmooth = Program(screenVertex, ray ~ import("water_smooth.frag"));
 		waterNormal = Program(screenVertex, ray ~ import("water_normal.frag"));
 		water = Program(screenVertex, common ~ import("water.frag"));
+		particle = Program(common ~ import("particle.vert"), common ~ import("particle.frag"));
 		emptyArray = glCreateVertexArray();
 		buildMeshes();
 		shadowTarget = glCreateShadowTarget(shadowSize);
@@ -186,8 +187,12 @@ struct Renderer {
 
 		int image = resolvedTarget;
 		if (drops.length > 0) {
-			drawWater(camera, part);
-			image = finalTarget;
+			int first = uploadDrops(part);
+			if (game.showParticles) drawParticles(camera);
+			else {
+				drawWater(camera, first);
+				image = finalTarget;
+			}
 		}
 
 		glDepthMode(DepthMode.off);
@@ -234,24 +239,39 @@ struct Renderer {
 		p.set("focal", h * 0.5f / camera.tanHalfFov);
 	}
 
-	// Screen space fluid (van der Laan et al. 2009): distance of the closest spheres, smoothed, then normals from
-	// it. The way through the water is the sum over all spheres.
-	private void drawWater(Camera* camera, float part) {
+	// returns how many of the points can be at the surface, they come first
+	private int uploadDrops(float part) {
 		int first = collectDrops(points, part, stepTime);
 		if (waterArray == 0) {
 			waterArray = glCreateVertexArray();
 			waterBuffer = glCreateBuffer();
 			glBindVertexArray(waterArray);
 			glBindBuffer(waterBuffer);
-			glEnableVertexAttribArray(0);
-			glEnableVertexAttribArray(1);
-			glVertexAttribPointerInterleaved(0, 4, 5, 0);
-			glVertexAttribPointerInterleaved(1, 1, 5, 4);
+			foreach (i; 0 .. 3) glEnableVertexAttribArray(i);
+			glVertexAttribPointerInterleaved(0, 4, 6, 0);
+			glVertexAttribPointerInterleaved(1, 1, 6, 4);
+			glVertexAttribPointerInterleaved(2, 1, 6, 5);
 		}
 		glBindVertexArray(waterArray);
 		glBindBuffer(waterBuffer);
-		glBufferData((cast(float*)points.data)[0 .. points.length * 5]);
+		glBufferData((cast(float*)points.data)[0 .. points.length * 6]);
+		return first;
+	}
 
+	// the particles of the simulation as balls, drawn into the finished image of the scene
+	private void drawParticles(Camera* camera) {
+		glBindTarget(resolvedTarget);
+		glViewport(0, 0, width, height);
+		glDepthMode(DepthMode.greaterEqual);
+		setCommon(particle, camera.position);
+		setRays(particle, camera, width, height);
+		particle.set("radius", 0.045f); // the distance between resting particles is about 0.11 m
+		glDrawPoints(points.length);
+	}
+
+	// Screen space fluid (van der Laan et al. 2009): distance of the closest spheres, smoothed, then normals from
+	// it. The way through the water is the sum over all spheres.
+	private void drawWater(Camera* camera, int first) {
 		void prepare(ref Program p, int target, int w, int h) {
 			glBindTarget(target);
 			glViewport(0, 0, w, h);

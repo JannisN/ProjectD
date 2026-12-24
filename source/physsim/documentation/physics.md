@@ -273,6 +273,8 @@ $$\sigma=(0.62,\,0.17,\,0.10)\ \text{m}^{-1},\qquad R=0.02+0.98\,(1-\cos\varthet
 
 Two things are only for the look and not simulated: the small ripples on the surface, and the foam, which appears on particles where the velocity changes strongly in space.
 
+**Particle view.** With "Show water particles" (key P), steps 1 to 5 are skipped and the particles themselves are drawn as balls with a radius of 4.5 cm. All of them have this size, it is not the volume they stand for. The color shows the speed: dark blue at rest, cyan at 2 m/s, white from 6 m/s. The simulation is the same in both views.
+
 ## 6. How well it matches reality
 
 `tests/all.sh` compares the simulation with known results. A selection:

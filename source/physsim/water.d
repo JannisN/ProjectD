@@ -895,7 +895,7 @@ void blastWater(Vec3 center, float radius, float speed) {
 
 // ---- drawing ----------------------------------------------------------------------------------------
 
-struct DropPoint { Vec3 position; float radius = 0, foam = 0; }
+struct DropPoint { Vec3 position; float radius = 0, foam = 0, speed = 0; }
 
 // Points for drawing, part of a step before the end of the last one. The first ones can be at the surface, the
 // others are inside of the water. Returns the number of the first ones.
@@ -913,6 +913,7 @@ int collectDrops(ref List!DropPoint points, float part, float stepTime) {
 		p.position = toMeters(d.position) - d.velocity * back;
 		p.radius = 0.05f + 0.085f * clamp(fill[c] * 1.6f, 0, 1); // single drops are smaller
 		p.foam = d.foam;
+		p.speed = d.velocity.length;
 	}
 	return first;
 }

@@ -57,6 +57,7 @@ struct Game {
 	float waiting = 0; // time that is not simulated yet
 	float solverMs = 0, waterMs = 0;
 	int thrown;
+	bool showParticles; // draw the particles instead of the surface of the water
 
 	void load(int index) {
 		scene = index;

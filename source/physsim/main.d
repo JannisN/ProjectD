@@ -86,6 +86,8 @@ export extern(C) void setTool(int tool, int kind) {
 export extern(C) void setPaused(int value) { game.paused = value != 0; }
 export extern(C) void singleStep() { game.singleSteps++; }
 
+export extern(C) void setShowParticles(int value) { game.showParticles = value != 0; }
+
 enum Parameter { gravity, speed, iterations }
 export extern(C) void setParameter(int parameter, float value) {
 	switch (parameter) {
