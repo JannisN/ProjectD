@@ -1,0 +1,5 @@
+name "dmap"
+description "Lists D modules with their structs, classes and methods, as text, JSON or a browser page."
+targetType "executable"
+stringImportPaths "views"
+dependency "libdparse" version="~>0.25.1"

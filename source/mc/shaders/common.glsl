@@ -9,6 +9,7 @@
 //  temporal        averages the frames
 //  atrous          blurs what is still noisy, but not over edges
 //  composite       puts the colors back in. The anti aliasing pass taa.comp follows
+//  debug           only for F4 and /debug: shows what one of the others has written
 //
 // "Direct" and "indirect" light are kept apart until the end, since they need a different amount of filtering. Both are
 // without the color of the surface, so that the filters do not blur the textures.

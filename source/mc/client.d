@@ -10,7 +10,8 @@ module mc.client;
 //   right click place (or use a lever or door, with shift place against it), middle click pick block,
 //   1-9 / mouse wheel select in the hotbar, E inventory, enter chat, / command, V toggle anti aliasing,
 //   T textures, Q drop (survival mode), shift get out of a minecart, G render scale, R switch rasterizer / path tracer
-//   (survival mode with a gun: reload), F3 performance, escape release mouse (twice: quit).
+//   (survival mode with a gun: reload), F3 performance,
+//   F4 what the passes of the path tracer write (shift: backwards), escape release mouse (twice: quit).
 //   With a gun: left click shoots, right click aims. MC_PERF=file.csv writes the times of every frame
 //
 // Build (from source/, see mc/build.sh):
@@ -37,6 +38,7 @@ import mc.render_thread;
 import mc.lights : Light;
 import mc.perf;
 import mc.hud;
+import mc.debug_view;
 import mc.light;
 import mc.chat;
 import mc.commands;
@@ -449,11 +451,15 @@ struct App {
 				switchFeature(cmd.count > 0 ? cmd.args[0] : null);
 				return;
 			}
+			if (cmd.name == "debug") {
+				setDebugView(cmd);
+				return;
+			}
 			if (cmd.name == "clear") {
 				net.chat.clear();
 				return;
 			}
-			if (cmd.name == "help") note("/fly  /aa  /scale <25-100>  /distance <2-16>  /textures <8|16|128>  /renderer raster|pathtrace  /perf [file]  /tracing  /reference  /capture  /clear");
+			if (cmd.name == "help") note("/fly  /aa  /scale <25-100>  /distance <2-16>  /textures <8|16|128>  /renderer raster|pathtrace  /perf [file]  /tracing  /debug  /reference  /capture  /clear");
 		}
 		net.sendChat(line);
 	}
@@ -491,6 +497,48 @@ struct App {
 			n += snprintf(text.ptr + n, text.length - n, " %s %s ", known.ptr, (settings.features >> i & 1) ? "on".ptr : "off".ptr);
 		}
 		note(text[0 .. n]);
+	}
+
+	// /debug <view>: shows what a pass of the path tracer writes
+	void setDebugView(ref const Command cmd) {
+		float brightness = 1;
+		uint view = debugOff;
+		bool ok = cmd.count > 0;
+		if (ok && cmd.args[0] == "all") {
+			view = debugOverview;
+		} else if (ok && cmd.args[0] != "off") {
+			int i = findDebugView(cmd.args[0]);
+			if (i < 0) ok = false;
+			else view = firstDebugView + i;
+		}
+		if (cmd.count > 1 && !(parseNumber(cmd.args[1], brightness) && brightness > 0)) ok = false;
+		if (!ok) {
+			note("usage: /debug all | off | <view> [brightness], or F4 and shift + F4. The views:");
+			char[200] line = 0;
+			int n = 0;
+			foreach (i; 0 .. debugViews.length) {
+				if (n + debugViews[i].name.length + 2 > 120) {
+					note(line[0 .. n]);
+					n = 0;
+				}
+				n += snprintf(line.ptr + n, line.length - n, "%s  ", debugViews[i].name.ptr);
+			}
+			note(line[0 .. n]);
+			return;
+		}
+		settings.debugView = view;
+		settings.debugBrightness = brightness;
+		if (view != debugOff) checkDebugView();
+	}
+
+	void checkDebugView() {
+		if (!settings.pathTracing) note("the debug views are only for the path tracer");
+		else if (settings.reference.samples > 0) note("/reference is shown until it is turned off");
+	}
+
+	// the view that is on the screen
+	uint shownDebugView() const {
+		return settings.pathTracing && settings.reference.samples == 0 ? settings.debugView : debugOff;
 	}
 
 	// the server sends what is missing, meshes that are too far are dropped in updateMeshes()
@@ -751,6 +799,11 @@ struct App {
 		haveMouse = true;
 
 		if (pressed(GLFW_KEY_F3)) perf.visible = !perf.visible;
+		if (pressed(GLFW_KEY_F4)) {
+			bool back = window.getKey(GLFW_KEY_LEFT_SHIFT);
+			settings.debugView = (settings.debugView + (back ? debugViewCount - 1 : 1)) % debugViewCount;
+			if (settings.debugView != debugOff) checkDebugView();
+		}
 		if (dead) return;
 		if (pressed(GLFW_KEY_F)) {
 			if (survival) note("no flying in the survival mode");
@@ -1350,6 +1403,7 @@ struct App {
 			}
 		}
 		state.perf = perf.visible ? &perf : null;
+		state.debugView = shownDebugView();
 		hud.build(hudFont, state);
 	}
 

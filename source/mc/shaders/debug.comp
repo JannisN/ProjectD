@@ -1,0 +1,193 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+
+// Draws what a pass has written instead of the picture, for F4 and /debug. It runs right after that pass and takes the
+// place of the composite pass. It only reads what the others need, so it does not change what they do.
+// The colors that it writes are finished, taa.comp does not map them again. See debug_view.d for the list
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#include "common.glsl"
+#include "random.glsl"
+#include "trace.glsl"
+#include "lights.glsl"
+
+#define CACHE_ACCESS readonly
+#include "cache.glsl"
+layout(set = 0, binding = 26, std430) readonly buffer ReservoirsNow {
+	uvec4 reservoirsNow[];
+};
+
+// pass.x: what (DebugImage in debug_view.d), y: depends on it, z: which part of the screen: column, row (8 bits each) and
+// number of columns, w: factor for the brightness of light
+
+// the same numbers as in DebugImage
+const uint showColor = 0u, showNormal = 1u, showBumped = 2u, showDistance = 3u, showMotion = 4u, showWater = 5u, showMoving = 6u, showRays = 7u;
+const uint showCache = 8u, showCacheSmooth = 9u, showSamples = 10u, showAge = 11u, showCells = 12u, showTable = 13u;
+const uint showLamps = 14u, showDirect = 15u, showIndirect = 16u, showAdded = 17u, showShaded = 18u, showSun = 19u, showReservoirs = 20u;
+const uint showChanges = 21u;
+const uint showAverageDirect = 22u, showAverageIndirect = 23u, showFrames = 24u, showMoments = 25u, showNoise = 26u;
+const uint showFilteredDirect = 27u, showFilteredIndirect = 28u, showLight = 29u, showResult = 30u;
+
+const vec3 missing = vec3(0.35, 0.0, 0.35);
+
+vec3 lightColor(vec3 light) {
+	return tonemap(max(light, vec3(0.0)) * uintBitsToFloat(pc.pass.w));
+}
+vec3 surface(vec3 albedo) {
+	return pow(max(albedo, vec3(0.0)), vec3(1.0 / 2.2));
+}
+// 0: blue, over green and yellow to 1: red
+vec3 heat(float v) {
+	v = clamp(v, 0.0, 1.0);
+	return clamp(vec3(3.0 * v - 1.0, v < 0.67 ? 3.0 * v : 3.0 - 3.0 * v, 1.0 - 3.0 * v), 0.0, 1.0);
+}
+vec3 randomColor(uint v) {
+	uint h = hashStep(hashStep(7u, v), 77u);
+	return 0.2 + 0.8 * vec3(h & 255u, (h >> 8) & 255u, (h >> 16) & 255u) / 255.0;
+}
+float spread(vec2 m) {
+	return sqrt(max(m.y - m.x * m.x, 0.0));
+}
+
+vec3 directAfter(uint iterations, ivec2 p) {
+	return (iterations & 1u) == 0u ? imageLoad(filteredDirect[0], p).rgb : imageLoad(filteredDirect[1], p).rgb;
+}
+vec3 indirectAfter(uint iterations, ivec2 p) {
+	return (iterations & 1u) == 0u ? imageLoad(filteredIndirect[0], p).rgb : imageLoad(filteredIndirect[1], p).rgb;
+}
+
+// what the camera ray hits in the acceleration structure
+vec3 rays(ivec2 pixel) {
+	vec3 dir = rayDirection(vec2(pixel) + 0.5 - frame.jitter.xy);
+	rayQueryEXT rq;
+	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsOpaqueEXT, 0xff, frame.pos.xyz, 0.001, dir, frame.limits.x);
+	while (rayQueryProceedEXT(rq)) {}
+	if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) return vec3(0.0);
+	uint instance = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true));
+	Hit h = trace(frame.pos.xyz, dir);
+	float shade = 0.35 + 0.65 * abs(dot(h.normal, normalize(vec3(0.45, 0.8, 0.3))));
+	return h.emissive ? vec3(1.0) : randomColor(instance) * shade;
+}
+
+// one entry of the cache
+vec3 entryColor(uint what, uint at) {
+	if (what == showCells) return randomColor(cache[at].check ^ at);
+	if (what == showAge) return heat(float(frame.misc.x - cache[at].used) / 120.0);
+	vec4 e = readEntry(at);
+	return what == showSamples ? heat(e.a / 128.0) : lightColor(e.rgb);
+}
+
+vec3 show(uint what, ivec2 pixel) {
+	ivec2 size = frameSize();
+	uint parameter = pc.pass.y;
+	if (what == showTable) {
+		if (!feature(useCache)) return vec3(0.0);
+		ivec2 p = pixel * 512 / size;
+		uint at = uint(p.y * 512 + p.x);
+		return cache[at].check == 0u ? vec3(0.0, 0.0, 0.12) : entryColor(showCache, at);
+	}
+	if (what == showRays) return rays(pixel);
+	if (what == showAdded) return lightColor(unpackColor(imageLoad(addedImage, pixel).r));
+	if (what == showMotion) {
+		vec4 m = imageLoad(motionImage, pixel);
+		return m.z < 0.0 ? vec3(1.0, 0.0, 1.0) : vec3(0.5 + 0.5 * clamp(m.xy * vec2(size) / 16.0, -1.0, 1.0), 0.5);
+	}
+	if (what == showWater) {
+		float w = imageLoad(waterImage, pixel).r;
+		if (w <= 0.0) return vec3(0.0);
+		vec3 n;
+		float t = unpackWater(w, rayDirection(vec2(pixel) + 0.5 - frame.jitter.xy), n);
+		return (0.15 + 0.85 * abs(n)) * (1.0 - 0.8 * clamp(log2(1.0 + t) / 8.0, 0.0, 1.0));
+	}
+	vec4 albedo = imageLoad(albedoImage, pixel);
+	if (what == showColor || what == showShaded) return surface(albedo.rgb);
+	bool moving = (flagsOf(pixel) & flagMoving) != 0u;
+	if (what == showMoving) return vec3(moving ? 1.0 : 0.0);
+	if (what == showResult) {
+		vec3 light = directAfter(parameter, pixel) + indirectAfter(parameter, pixel);
+		return lightColor(light * albedo.rgb + unpackColor(imageLoad(addedImage, pixel).r));
+	}
+
+	float distance = imageLoad(distanceImage[0], pixel).r;
+	if (what == showDistance) {
+		if (distance < -1e5) return vec3(0.0, 0.0, 0.12);
+		float v = clamp(log2(1.0 + abs(distance)) / 8.0, 0.0, 1.0);
+		return distance < 0.0 ? vec3(1.0, 0.6, 0.2) * (0.3 + 0.7 * v) : vec3(v);
+	}
+	// all others only exist where light falls onto a surface
+	if (what == showNormal || what == showBumped) {
+		if (distance < -1e5) return vec3(0.0);
+		return 0.5 + 0.5 * unpackNormal(what == showNormal ? imageLoad(normalImage[0], pixel).rg : imageLoad(bumpedImage, pixel).rg);
+	}
+	if (distance < 0.0) return vec3(0.0);
+
+	switch (what) {
+		case showDirect: return lightColor(unpackColor(imageLoad(noisyDirect[0], pixel).r));
+		case showIndirect: return lightColor(unpackColor(imageLoad(noisyIndirect[0], pixel).r));
+		case showSun: return vec3(imageLoad(motionImage, pixel).w);
+		case showReservoirs: {
+			if (!feature(useTemporalReuse | useSpatialReuse)) return vec3(0.0);
+			uvec4 r = reservoirsNow[pixel.y * size.x + pixel.x];
+			return r.x == noLight ? vec3(0.0) : randomColor(r.x) * clamp(uintBitsToFloat(r.w) / 20.0, 0.1, 1.0);
+		}
+		case showChanges: {
+			if (!feature(useGradients)) return vec3(0.0);
+			vec4 g = imageLoad(gradientImage[0], pixel / 3);
+			// (as in temporal.comp)
+			vec2 change = clamp((abs(g.xz) / (g.yw + 1e-3) - 0.03) * 1.2, 0.0, 1.0);
+			return vec3(change, 0.0);
+		}
+		case showAverageDirect: return lightColor(imageLoad(historyDirect[0], pixel).rgb);
+		case showAverageIndirect: return lightColor(imageLoad(historyIndirect[0], pixel).rgb);
+		case showFrames: {
+			float count = parameter == 0u ? imageLoad(historyDirect[0], pixel).a : imageLoad(historyIndirect[0], pixel).a;
+			float v = log2(max(abs(count), 1.0)) / 6.0;
+			return v * (count < 0.0 ? vec3(1.0, 0.8, 0.2) : vec3(1.0));
+		}
+		case showMoments: {
+			vec4 m = imageLoad(moments[0], pixel);
+			return lightColor(vec3(spread(m.xy), spread(m.zw), 0.0));
+		}
+		case showNoise: return lightColor(vec3(sqrt(max(vec2(imageLoad(filteredDirect[0], pixel).a, imageLoad(filteredIndirect[0], pixel).a), vec2(0.0))), 0.0));
+		case showFilteredDirect: return lightColor(directAfter(parameter, pixel));
+		case showFilteredIndirect: return lightColor(indirectAfter(parameter, pixel));
+		case showLight: return lightColor(directAfter(parameter, pixel) + indirectAfter(parameter, pixel));
+		default: break;
+	}
+
+	// the cache and the list of lamps at this place
+	vec3 x = positionOf(pixel, distance), n = unpackNormal(imageLoad(normalImage[0], pixel).rg);
+	if (what == showLamps) {
+		uint count = cellCount(cellOf(x));
+		return count == 0u ? vec3(0.0) : heat(float(count) / float(cellLights));
+	}
+	if (!feature(useCache)) return vec3(0.0);
+	if (what == showCacheSmooth) {
+		seedRandom(pixel, frame.misc.x, 9u);
+		vec3 sum = vec3(0.0);
+		float known = 0.0;
+		for (int i = 0; i < 32; i++) {
+			vec3 light;
+			if (!readCache(x, n, light)) continue;
+			sum += light;
+			known += 1.0;
+		}
+		return known == 0.0 ? missing : lightColor(sum / known);
+	}
+	uint at = moving ? cacheNone : findEntry(x, n, cellSizeAt(x));
+	return at == cacheNone ? missing : entryColor(what, at);
+}
+
+void main() {
+	ivec2 size = frameSize();
+	int columns = int(pc.pass.z >> 16);
+	ivec2 tile = ivec2(pc.pass.z & 255u, (pc.pass.z >> 8) & 255u);
+	ivec2 at = size * tile / columns + ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(at, size * (tile + 1) / columns))) return;
+	ivec2 pixel = min(ivec2(gl_GlobalInvocationID.xy) * columns + columns / 2, size - 1);
+	imageStore(sceneColor, at, vec4(clamp(show(pc.pass.x, pixel), 0.0, 1.0), 1.0));
+}

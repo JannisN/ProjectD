@@ -14,6 +14,6 @@ glslangValidator --target-env vulkan1.0 -V hud.frag -o hud_frag.spv
 glslangValidator --target-env vulkan1.0 -V gbuffer.vert -o gbuffer_vert.spv
 glslangValidator --target-env vulkan1.0 -V gbuffer.frag -o gbuffer_frag.spv
 glslangValidator --target-env vulkan1.0 -V gbuffer_water.frag -o gbuffer_water_frag.spv
-for s in cache_update cache_resolve direct indirect gradient gradient_filter temporal atrous composite reference taa; do
+for s in cache_update cache_resolve direct indirect gradient gradient_filter temporal atrous composite reference debug taa; do
 	glslangValidator --target-env vulkan1.2 -V $s.comp -o ${s}_comp.spv
 done

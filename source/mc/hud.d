@@ -13,6 +13,7 @@ import mc.items;
 import mc.perf;
 import mc.guns;
 import mc.gunplay;
+import mc.debug_view;
 public import mc.items : hotbarSlots;
 import core.stdc.stdio : snprintf;
 import core.stdc.string : strlen;
@@ -50,6 +51,7 @@ struct HudState {
 	double time; // same clock as the times of the chat lines
 	const(GunPlay)* guns;
 	const(Perf)* perf; // null: not shown
+	uint debugView; // what is on the screen instead of the picture, see debug_view.d
 	const(HudVertex)[] marker; // of the block that is aimed at, see selection.d
 }
 
@@ -272,17 +274,20 @@ struct Hud {
 		float p = ui.p;
 		bool dead = s.survival && s.health <= 0;
 
-		if (s.marker.length > 0 && !dead) {
+		bool overview = s.debugView == debugOverview; // many small pictures, nothing in the middle fits to them
+
+		if (s.marker.length > 0 && !dead && !overview) {
 			if (vertices.length < s.marker.length) vertices.resize(s.marker.length + 1024);
 			foreach (ref v; s.marker) vertices[count++] = v;
 		}
-		if (s.underwater) rect(0, 0, w, h, 0.05f, 0.20f, 0.45f, 0.45f);
-		if (s.inLava) rect(0, 0, w, h, 0.95f, 0.30f, 0.02f, 0.75f);
+		// (the colors of the debug views stay as they are)
+		if (s.underwater && s.debugView == debugOff) rect(0, 0, w, h, 0.05f, 0.20f, 0.45f, 0.45f);
+		if (s.inLava && s.debugView == debugOff) rect(0, 0, w, h, 0.95f, 0.30f, 0.02f, 0.75f);
 		if (s.survival && s.hurt > 0) rect(0, 0, w, h, 0.8f, 0, 0, 0.35f * s.hurt);
 
 		// crosshair
 		float cx = cast(int) (w * 0.5f), cy = cast(int) (h * 0.5f);
-		if (!s.inventoryOpen && !dead && (s.guns is null || s.guns.aim < 0.5f)) {
+		if (!s.inventoryOpen && !dead && !overview && (s.guns is null || s.guns.aim < 0.5f)) {
 			rect(cx - 6 * p - 1, cy - p * 0.5f - 1, 12 * p + 2, p + 2, 0, 0, 0, 0.5f);
 			rect(cx - p * 0.5f - 1, cy - 6 * p - 1, p + 2, 12 * p + 2, 0, 0, 0, 0.5f);
 			rect(cx - 6 * p, cy - p * 0.5f, 12 * p, p, 1, 1, 1, 1);
@@ -290,18 +295,21 @@ struct Hud {
 		}
 
 		ubyte inHand = s.hotbarIndex < s.hotbar.length ? s.hotbar[s.hotbarIndex].item : 0;
-		if (!s.inventoryOpen && !dead && isGun(inHand)) drawGun(font, s, ui, cx, cy);
+		if (!s.inventoryOpen && !dead && !overview && isGun(inHand)) drawGun(font, s, ui, cx, cy);
 
 		char[128] text_;
 
 		// what the player looks at
-		if (s.targetHit && s.target < Block.count) {
+		float below = 22 * p;
+		if (s.debugView != debugOff) {
+			below = drawDebugText(font, s, p);
+		} else if (s.targetHit && s.target < Block.count) {
 			snprintf(text_.ptr, text_.length, "looking at: %s (%d, %d, %d)", blockNames[s.target].ptr, s.targetX, s.targetY, s.targetZ);
 		} else {
 			snprintf(text_.ptr, text_.length, "looking at: nothing");
 		}
-		label(font, text_[0 .. strlen(text_.ptr)], 6 * p, 6 * p, p);
-		if (s.flying) label(font, "flying", 6 * p, 22 * p, p);
+		if (s.debugView == debugOff) label(font, text_[0 .. strlen(text_.ptr)], 6 * p, 6 * p, p);
+		if (s.flying && !overview) label(font, "flying", 6 * p, below, p);
 
 		if (s.perf !is null) drawPerf(font, *s.perf, w, p);
 		if (s.inventoryOpen) rect(0, 0, w, h, 0, 0, 0, 0.45f);
@@ -383,6 +391,36 @@ struct Hud {
 	}
 
 	// where the time goes: averages and maxima of the last frames
+	// which images are shown. Returns where the next line of text goes
+	private float drawDebugText(ref AsciiBitfont font, ref const HudState s, float p) {
+		float y = 6 * p;
+		if (s.debugView == debugOverview) {
+			foreach (i; 0 .. cast(int) overviewViews.length) {
+				float left = s.width * (i % overviewColumns) / overviewColumns, top = s.height * (i / overviewColumns) / overviewColumns;
+				label(font, debugViews[overviewViews[i]].name, cast(int) left + 4 * p, cast(int) top + 3 * p, p);
+			}
+		} else if (s.debugView < debugViewCount) {
+			auto view = &debugViews[s.debugView - firstDebugView];
+			char[200] line = 0;
+			int n = snprintf(line.ptr, line.length, "%s: %s", view.name.ptr, view.text.ptr);
+			// as many words in a row as there is room for
+			int start = 0;
+			while (start < n) {
+				int end = start;
+				foreach (i; start + 1 .. n + 1) {
+					if (i < n && line[i] != ' ') continue;
+					if (end > start && textWidth(font, line[start .. i], p) > s.width - 12 * p) break;
+					end = i;
+				}
+				rect(4 * p, y - 2 * p, textWidth(font, line[start .. end], p) + 5 * p, 15 * p, 0, 0, 0, 0.6f);
+				label(font, line[start .. end], 6 * p, y, p);
+				y += 15 * p;
+				start = end + 1;
+			}
+		}
+		return y;
+	}
+
 	private void drawPerf(ref AsciiBitfont font, ref const Perf perf, float width, float p) {
 		if (perf.count == 0) return;
 		p = p < 2 ? 1 : cast(int) (p * 0.5f + 0.5f);

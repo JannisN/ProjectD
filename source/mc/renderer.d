@@ -27,6 +27,7 @@ import mc.render_thread : Frame, MeshHandle, RenderSettings, Reference, PathFeat
 import mc.list;
 import mc.lights;
 import mc.gpu_data;
+import mc.debug_view;
 import mc.world : chunkSize;
 import mc.capture;
 import mc.textures;
@@ -1312,7 +1313,9 @@ struct Renderer {
 		if (pathTracing && !rtReady) resetHistory = true;
 		prepareMoving(f, resetHistory);
 		float[2] jitter = 0;
-		if (settings.antiAliasing && !(pathTracing && settings.reference.samples > 0)) {
+		debugging = pathTracing && settings.reference.samples == 0 && settings.debugView != debugOff && settings.debugView < debugViewCount;
+		// (without the jitter every pixel of the views is one of the image)
+		if (settings.antiAliasing && !debugging && !(pathTracing && settings.reference.samples > 0)) {
 			jitter[0] = halton(frameNumber % 16 + 1, 2) - 0.5f;
 			jitter[1] = halton(frameNumber % 16 + 1, 3) - 0.5f;
 		}
@@ -1360,10 +1363,12 @@ struct Renderer {
 		prevCamera = f.camera;
 		havePrevCamera = true;
 		rtReady = pathTracing;
+		wasDebugging = debugging;
 		lastJitter = jitter;
 		return true;
 	}
 	private bool rtReady; // the last frame was path traced
+	private bool debugging, wasDebugging; // this and the last frame show what is in the images of the path tracer
 
 	private static bool sameSettings(ref const RenderSettings a, ref const RenderSettings b) {
 		return a.pathTracing == b.pathTracing && a.features == b.features && a.antiAliasing == b.antiAliasing && a.textures == b.textures && a.scale == b.scale
@@ -1380,6 +1385,9 @@ struct Renderer {
 		params.settings = [resetHistory ? 1 : 0, maxHistory, textureBlocks[settings.textures], settings.features];
 		if (settings.reference.samples > 0) params.settings[3] |= PathFeature.lamps;
 		params.target = [extent.width, extent.height, resetHistory || !settings.antiAliasing ? 1 : 0, settings.pathTracing ? 1 : 0];
+		// the debug views are finished colors, and must not be mixed with other pictures
+		if (debugging) params.target[3] = 0;
+		if (debugging || wasDebugging) params.target[2] = 1;
 		if (resetHistory) lastJitter = jitter;
 		params.jitter = [jitter[0], jitter[1], lastJitter[0], lastJitter[1]];
 		params.limits[0] = f.fogEnd + 28; // nothing is further away than that
@@ -1754,9 +1762,9 @@ struct Renderer {
 
 		enum compute = VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE;
 		cmdBuffer.bindDescriptorSets(compute, traceLayout, 0, array(slot.traceSet), []);
-		void pass(TracePass which, uint groupsX, uint groupsY, uint a = 0, uint b = 0, uint c = 0) {
+		void pass(TracePass which, uint groupsX, uint groupsY, uint a = 0, uint b = 0, uint c = 0, uint d = 0) {
 			PassPush push;
-			push.pass = [a, b, c, 0];
+			push.pass = [a, b, c, d];
 			cmdBuffer.bindPipeline(tracePipelines[which], compute);
 			cmdBuffer.pushConstants(traceLayout, VkShaderStageFlagBits.VK_SHADER_STAGE_COMPUTE_BIT, 0, PassPush.sizeof, &push);
 			cmdBuffer.dispatch(groupsX, groupsY, 1);
@@ -1789,30 +1797,58 @@ struct Renderer {
 			return;
 		}
 
+		// the debug views that belong to this place
+		void show(DebugStage stage) {
+			if (!debugging) return;
+			bool overview = settings.debugView == debugOverview;
+			uint columns = overview ? overviewColumns : 1;
+			foreach (uint i; 0 .. columns * columns) {
+				const(DebugView)* view = &debugViews[overview ? overviewViews[i] : settings.debugView - firstDebugView];
+				if (view.stage != stage) continue;
+				// (the parts are not all of the same size if the image cannot be divided)
+				pass(TracePass.debugView, (width / columns + 8) / 8, (height / columns + 8) / 8, view.image, view.parameter,
+					i % columns | i / columns << 8 | columns << 16, *cast(const(uint)*) &settings.debugBrightness);
+			}
+		}
+
+		show(DebugStage.gbuffer);
 		if (settings.features & PathFeature.cache) {
 			beginPass(GpuPass.cache);
 			pass(TracePass.cacheUpdate, groups(width, 5), groups(height, 5));
 			pass(TracePass.cacheResolve, cacheEntries / 64, 1);
 			endPass(GpuPass.cache);
 		}
+		show(DebugStage.cache);
 		beginPass(GpuPass.direct);
 		pass(TracePass.direct, x, y);
 		endPass(GpuPass.direct);
+		show(DebugStage.direct);
 		beginPass(GpuPass.indirect);
 		pass(TracePass.indirect, x, y);
 		endPass(GpuPass.indirect);
+		show(DebugStage.indirect);
 		if (settings.features & PathFeature.gradients) {
 			beginPass(GpuPass.gradient);
 			pass(TracePass.gradient, groups(width, 3), groups(height, 3));
+			show(DebugStage.gradient);
 			foreach (i; 0 .. 2) pass(TracePass.gradientFilter, groups(width, 3), groups(height, 3), i);
 			endPass(GpuPass.gradient);
+		} else {
+			show(DebugStage.gradient);
 		}
+		show(DebugStage.gradientFilter);
 		beginPass(GpuPass.temporal);
 		pass(TracePass.temporal, x, y); // accumulates the frames
 		endPass(GpuPass.temporal);
+		show(DebugStage.temporal);
 		beginPass(GpuPass.filter);
-		foreach (i; 0 .. indirectIterations) pass(TracePass.atrous, x, y, i, i < directIterations ? 1 : 0);
+		static assert(directIterations == 5 && indirectIterations == 5, "debug_view.d has a stage for each");
+		foreach (i; 0 .. indirectIterations) {
+			pass(TracePass.atrous, x, y, i, i < directIterations ? 1 : 0);
+			show(cast(DebugStage) (DebugStage.filter1 + i));
+		}
 		endPass(GpuPass.filter);
+		if (debugging) return; // (the picture would overwrite the view)
 		beginPass(GpuPass.composite);
 		pass(TracePass.composite, x, y, directIterations & 1, indirectIterations & 1); // the final images have these numbers
 		endPass(GpuPass.composite);

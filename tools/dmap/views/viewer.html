@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dmap</title>
+<style>
+:root { --bg:#fafafa; --card:#fff; --fg:#1d1f23; --dim:#6b7280; --line:#e2e4e8; --hi:#fde68a;
+  --struct:#2563eb; --class:#c2410c; --interface:#7c3aed; --union:#0f766e; --template:#64748b; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#15171b; --card:#1d2025; --fg:#e4e6ea; --dim:#9aa1ac; --line:#2e323a; --hi:#854d0e;
+    --struct:#60a5fa; --class:#fb923c; --interface:#a78bfa; --union:#2dd4bf; --template:#94a3b8; }
+}
+* { box-sizing:border-box; }
+body { margin:0; font:14px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--fg);
+  display:grid; grid-template-columns:280px 1fr; grid-template-rows:auto 1fr; height:100vh; }
+header { grid-column:1/3; display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:8px 14px;
+  border-bottom:1px solid var(--line); }
+input[type=search] { flex:1; min-width:180px; padding:6px 10px; background:var(--card); color:inherit;
+  border:1px solid var(--line); border-radius:6px; }
+button { background:var(--card); color:inherit; border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; }
+nav { overflow:auto; border-right:1px solid var(--line); padding:8px 10px; }
+nav details { margin-left:8px; }
+nav a { display:flex; justify-content:space-between; gap:8px; margin-left:22px; color:inherit; text-decoration:none; cursor:pointer; }
+nav a:hover { text-decoration:underline; }
+main { overflow:auto; padding:14px; }
+.count, .path, .doc, .line, .tag { color:var(--dim); font-size:12px; }
+.module { background:var(--card); border:1px solid var(--line); border-radius:8px; margin-bottom:10px; }
+.module > summary { padding:8px 12px; cursor:pointer; }
+.module > summary b { font-size:15px; margin-right:8px; }
+.types { display:flex; flex-wrap:wrap; gap:10px; padding:0 12px 12px; align-items:flex-start; }
+.type { border:1px solid var(--line); border-top:3px solid var(--k); border-radius:6px; padding:6px 10px;
+  min-width:260px; max-width:100%; }
+.type .types { padding:8px 0 2px; }
+.kind { color:var(--k); font-size:12px; margin-right:6px; }
+ul { list-style:none; margin:4px 0 0; padding:0; }
+li, .name { font-family:ui-monospace,monospace; font-size:13px; overflow-wrap:anywhere; }
+li.private, li.package, li.protected { opacity:.65; }
+.doc { font-family:system-ui,sans-serif; margin-left:12px; }
+.tag { border:1px solid var(--line); border-radius:4px; padding:0 4px; margin-left:6px; white-space:nowrap; }
+.error { color:var(--class); }
+mark { background:var(--hi); color:inherit; }
+.k-struct { --k:var(--struct); } .k-class { --k:var(--class); } .k-interface { --k:var(--interface); }
+.k-union { --k:var(--union); } .k-template, .k-mixin { --k:var(--template); }
+@media (max-width:700px) { body { grid-template-columns:1fr; } nav { display:none; } header { grid-column:1; } }
+</style>
+</head>
+<body>
+<header>
+  <strong>dmap</strong>
+  <input id="search" type="search" placeholder="Filter by module, type or method name">
+  <label><input id="private" type="checkbox" checked> private</label>
+  <label><input id="empty" type="checkbox" checked> modules without types</label>
+  <button id="expand">Expand all</button>
+  <button id="collapse">Collapse all</button>
+  <span id="stats" class="count"></span>
+</header>
+<nav id="tree"></nav>
+<main id="main"></main>
+<script>
+const data = /*DATA*/null;
+const $ = id => document.getElementById(id);
+let query = "", showPrivate = true, showEmpty = true;
+let shown = [];
+
+// Builds DOM nodes; text is never interpreted as HTML.
+function el(tag, attrs, ...children) {
+  const node = Object.assign(document.createElement(tag), attrs);
+  node.append(...children.filter(c => c !== null && c !== ""));
+  return node;
+}
+function marked(text) {
+  const span = el("span", {});
+  const at = query ? text.toLowerCase().indexOf(query) : -1;
+  if (at < 0) span.append(text);
+  else span.append(text.slice(0, at), el("mark", {}, text.slice(at, at + query.length)), text.slice(at + query.length));
+  return span;
+}
+const hit = text => text.toLowerCase().includes(query);
+const visible = item => showPrivate || item.visibility !== "private";
+
+// Returns a filtered copy of a type, or null. `all` means a parent already matched.
+function filterType(type, all) {
+  if (!visible(type)) return null;
+  all = all || hit(type.name);
+  const methods = type.methods.filter(m => visible(m) && (all || hit(m.name)));
+  const types = type.types.map(t => filterType(t, all)).filter(Boolean);
+  return all || methods.length || types.length ? {...type, methods, types} : null;
+}
+function filterModule(m) {
+  const all = hit(m.name) || hit(m.path);
+  const types = m.types.map(t => filterType(t, all)).filter(Boolean);
+  if (!showEmpty && !m.types.length) return null;
+  return all || types.length ? {...m, types} : null;
+}
+function count(types) {
+  return types.reduce((sum, t) => {
+    const [n, k] = count(t.types);
+    return [sum[0] + 1 + n, sum[1] + t.methods.length + k];
+  }, [0, 0]);
+}
+const tags = item => [
+  item.visibility !== "public" ? el("span", {className: "tag"}, item.visibility) : null,
+  item.condition ? el("span", {className: "tag"}, item.condition) : null,
+];
+
+function typeCard(t) {
+  return el("div", {className: "type k-" + t.kind.split(" ")[0]},
+    el("div", {},
+      el("span", {className: "kind"}, t.kind),
+      el("b", {className: "name"}, marked(t.name)),
+      t.bases.length ? el("span", {className: "name"}, " : " + t.bases.join(", ")) : null,
+      el("span", {className: "line"}, " :" + t.line),
+      ...tags(t)),
+    t.doc ? el("div", {className: "doc"}, t.doc) : null,
+    t.methods.length ? el("ul", {}, ...t.methods.map(m =>
+      el("li", {className: m.visibility, title: "line " + m.line},
+        marked(m.signature), ...tags(m),
+        m.doc ? el("div", {className: "doc"}, m.doc) : null))) : null,
+    t.types.length ? el("div", {className: "types"}, ...t.types.map(typeCard)) : null);
+}
+
+// Cards are filled on first open, so large binding modules stay cheap.
+function fill(card) {
+  if (card.dataset.filled) return;
+  card.dataset.filled = 1;
+  card.append(el("div", {className: "types"}, ...card.module.types.map(typeCard)));
+}
+function moduleCard(m) {
+  const [types, methods] = count(m.types);
+  const card = el("details", {className: "module"},
+    el("summary", {},
+      el("b", {}, marked(m.name)),
+      el("span", {className: "path"}, `${m.path} · ${types} types · ${methods} methods`),
+      m.errors ? el("span", {className: "tag error", title: m.firstError}, `${m.errors} parse errors`) : null));
+  card.module = m;
+  card.addEventListener("toggle", () => card.open && fill(card));
+  return card;
+}
+
+// Sidebar: modules grouped by the directory they live in.
+function sidebar(cards) {
+  const root = {dirs: new Map(), items: []};
+  for (const card of cards) {
+    let node = root;
+    for (const dir of card.module.path.split(/[\\/]/).slice(0, -1)) {
+      if (!node.dirs.has(dir)) node.dirs.set(dir, {dirs: new Map(), items: []});
+      node = node.dirs.get(dir);
+    }
+    node.items.push(card);
+  }
+  const build = node => [
+    ...[...node.dirs].map(([name, child]) => el("details", {open: true}, el("summary", {}, name + "/"), ...build(child))),
+    ...node.items.map(card => el("a", {
+        title: card.module.path,
+        onclick: () => { card.open = true; fill(card); card.scrollIntoView(); },
+      },
+      el("span", {}, card.module.name),
+      el("span", {className: "count"}, String(count(card.module.types)[0])))),
+  ];
+  $("tree").replaceChildren(...build(root));
+}
+
+function render() {
+  shown = data.map(filterModule).filter(Boolean).map(moduleCard);
+  $("main").replaceChildren(...shown);
+  sidebar(shown);
+  const [types, methods] = count(shown.flatMap(c => c.module.types));
+  $("stats").textContent = `${shown.length} modules · ${types} types · ${methods} methods`;
+  // Open matches automatically while searching, within reason.
+  if (query && shown.length <= 30) setOpen(true);
+}
+function setOpen(open) {
+  for (const card of shown) { card.open = open; if (open) fill(card); }
+}
+
+let timer;
+$("search").oninput = e => {
+  clearTimeout(timer);
+  timer = setTimeout(() => { query = e.target.value.trim().toLowerCase(); render(); }, 150);
+};
+$("private").onchange = e => { showPrivate = e.target.checked; render(); };
+$("empty").onchange = e => { showEmpty = e.target.checked; render(); };
+$("expand").onclick = () => setOpen(true);
+$("collapse").onclick = () => setOpen(false);
+render();
+</script>
+</body>
+</html>

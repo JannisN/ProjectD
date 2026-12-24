@@ -34,9 +34,10 @@ struct CacheKey {
 CacheKey cacheKey(vec3 x, vec3 n, float size) {
 	vec3 a = abs(n);
 	int axis = a.x > a.y && a.x > a.z ? 0 : a.y > a.z ? 1 : 2;
+	// a bit inside of the block: the surface itself is often exactly on the border of a cell or of a chunk
+	x[axis] -= sign(n[axis]) * 0.02;
 	ivec3 c = ivec3(floor(x / size));
-	// along the normal always in half blocks, a bit inside of the block
-	c[axis] = int(floor((x[axis] - sign(n[axis]) * 0.02) * 2.0));
+	c[axis] = int(floor(x[axis] * 2.0)); // along the normal always in half blocks
 	uint side = uint(axis) * 2u + (n[axis] > 0.0 ? 0u : 1u);
 	uint h = hashStep(hashStep(hashStep(side | uint(size * 2.0) << 3, uint(c.x)), uint(c.y)), uint(c.z));
 	ivec2 chunk = ivec2(floor(x.xz / 16.0)) & 63;

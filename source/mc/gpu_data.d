@@ -129,9 +129,9 @@ bool isAttachment(int i) {
 }
 
 // the compute shaders of the path tracer in the order in which they run
-enum TracePass { cacheUpdate, cacheResolve, direct, indirect, gradient, gradientFilter, temporal, atrous, composite, reference, count }
+enum TracePass { cacheUpdate, cacheResolve, direct, indirect, gradient, gradientFilter, temporal, atrous, composite, reference, debugView, count }
 static immutable string[TracePass.count] traceShaderNames = ["cache_update", "cache_resolve", "direct", "indirect", "gradient",
-	"gradient_filter", "temporal", "atrous", "composite", "reference"];
+	"gradient_filter", "temporal", "atrous", "composite", "reference", "debug"];
 
 enum uint cacheEntries = 1 << 18, cacheEntrySize = 32; // see shaders/cache.glsl
 enum uint directIterations = 5, indirectIterations = 5; // of the a-trous filter

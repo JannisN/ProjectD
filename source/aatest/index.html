@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>analytic triangle anti aliasing</title>
+<style>
+	body { margin: 0; background: #222; color: #ddd; font: 14px monospace; }
+	#content { width: max-content; margin: auto; }
+	canvas { display: block; image-rendering: pixelated; }
+	.labels { display: flex; text-align: center; }
+	.labels span { flex: 1; }
+	pre { margin: 8px 0; }
+</style>
+<body>
+<div id="content">
+<div id="view"></div>
+<div class="labels"><span>1: none</span><span>2: analytic</span><span>3: MSAA 4x</span><span>4: reference 64x</span></div>
+<pre>1-4  image shown above      mouse  magnified position
+T    3+ triangles: area sum / blur    V  show edge classes
+P    pause     R  reset     E      measure error against reference</pre>
+<pre id="error"></pre>
+</div>
+<script src="main.wasm.js"></script>
+<script>
+	var memory;
+	var gl;
+	var exports;
+	var bridge_malloc;
+	var bridgeObjects = [{}];
+	var dModules = {};
+	const keyIds = new Map();
+	const keyState = new Uint8Array(256);
+	window.addEventListener("keydown", e => {
+		const id = keyIds.get(e.code);
+		if (id === undefined) return;
+		keyState[id] = 1;
+		e.preventDefault();
+	});
+	window.addEventListener("keyup", e => {
+		const id = keyIds.get(e.code);
+		if (id !== undefined) keyState[id] = 0;
+	});
+	window.addEventListener("blur", () => keyState.fill(0));
+	const mouse = { x: -1, y: -1 };
+	const glObjects = [null]; // handle 0 = none
+	const glHold = o => glObjects.push(o) - 1;
+	const decode = (len, ptr) => new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len));
+	const floats = (ptr, len) => new Float32Array(memory.buffer, ptr, len);
+	const formats = () => [gl.RGBA8, gl.SRGB8_ALPHA8, gl.RGBA32F, gl.DEPTH_COMPONENT24];
+	const attachmentOf = i => i < 0 ? gl.DEPTH_ATTACHMENT : gl.COLOR_ATTACHMENT0 + i;
+	function compileShader(type, code) {
+		const shader = gl.createShader(type);
+		gl.shaderSource(shader, code.trim());
+		gl.compileShader(shader);
+		if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(shader);
+		return shader;
+	}
+	function showError(text) {
+		document.getElementById("error").textContent = text;
+	}
+	window.addEventListener("error", e => showError(e.message));
+	window.addEventListener("unhandledrejection", e => showError(String(e.reason)));
+
+	// root mean square error of the color channels (0..255) over all pixels which differ
+	// from the reference in at least one of the images
+	function measureError(handles) {
+		const width = gl.canvas.width, height = gl.canvas.height - gl.canvas.width / 4;
+		const images = handles.map(h => {
+			const data = new Uint8Array(width * height * 4);
+			gl.bindFramebuffer(gl.FRAMEBUFFER, glObjects[h]);
+			gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, data);
+			return data;
+		});
+		const reference = images.pop();
+		const sum = [0, 0, 0], bad = [0, 0, 0];
+		let pixels = 0;
+		for (let p = 0; p < width * height * 4; p += 4) {
+			const errors = images.map(image => {
+				let square = 0, max = 0;
+				for (let c = 0; c < 3; c++) {
+					const d = Math.abs(image[p + c] - reference[p + c]);
+					square += d * d;
+					max = Math.max(max, d);
+				}
+				return { square, max };
+			});
+			if (errors.every(e => e.max <= 2)) continue;
+			pixels++;
+			errors.forEach((e, i) => { sum[i] += e.square; if (e.max > 24) bad[i]++; });
+		}
+		const names = ["none    ", "analytic", "MSAA 4x "];
+		window.lastError = names.map((n, i) => ({ name: n.trim(), rms: Math.sqrt(sum[i] / (3 * pixels)), bad: bad[i] }));
+		showError(`error against the reference on ${pixels} edge pixels (values 0..255)\n` +
+			window.lastError.map((e, i) => `${names[i]}  rms ${e.rms.toFixed(2).padStart(6)}   pixels off by > 24: ${e.bad}`).join("\n"));
+	}
+
+	const bytes = Uint8Array.from(atob(wasmBase64), c => c.charCodeAt(0));
+	const importObject = {
+		env: {
+				getMemorySize: function() { return memory.buffer.byteLength; },
+				growMemory: function(by) {
+					const bytesPerPage = 64 * 1024;
+					memory.grow((by + bytesPerPage) / bytesPerPage);
+					return memory.buffer.byteLength;
+				},
+				logString: function(msgLength, msgPointer) {
+					var td = new TextDecoder();
+					var m = td.decode(new Uint8Array(memory.buffer, msgPointer, msgLength));
+					console.log(m);
+				},
+				logInt: function(msg) {
+					console.log(msg);
+				},
+				logDouble: function(msg) {
+					console.log(msg);
+				},
+				getTime: function() {
+					return new Date().getTime();
+				},
+				// adamdruppe	
+				acquire: function(returnType, modlen, modptr, javascriptCodeStringLength, javascriptCodeStringPointer, argsLength, argsPtr) {
+					var td = new TextDecoder();
+					var md = td.decode(new Uint8Array(memory.buffer, modptr, modlen));
+					var s = td.decode(new Uint8Array(memory.buffer, javascriptCodeStringPointer, javascriptCodeStringLength));
+
+					var jsArgs = [];
+					var argIdx = 0;
+
+					var jsArgsNames = "";
+
+					var a = new Uint32Array(memory.buffer, argsPtr, argsLength * 3);
+					var aidx = 0;
+
+					for(var argIdx = 0; argIdx < argsLength; argIdx++) {
+						var type = a[aidx];
+						aidx++;
+						var ptr = a[aidx];
+						aidx++;
+						var length = a[aidx];
+						aidx++;
+
+						if(jsArgsNames.length)
+							jsArgsNames += ", ";
+						jsArgsNames += "$" + argIdx;
+
+						var value;
+
+						switch(type) {
+							case 0:
+								// an integer was casted to the pointer
+								value = ptr;
+							break;
+							case 1:
+								// pointer+length is a string
+								value = td.decode(new Uint8Array(memory.buffer, ptr, length));
+							break;
+							case 2:
+								// a handle
+								value = bridgeObjects[ptr].object;
+							break;
+							case 3:
+								// float passed by ref cuz idk how else to reinterpret cast in js
+								value = (new Float32Array(memory.buffer, ptr, 1))[0];
+							break;
+						}
+
+						jsArgs.push(value);
+					}
+
+					var func = new Function(jsArgsNames, s);
+					var ret = func.apply(dModules[md] ? dModules[md] : (dModules[md] = {}), jsArgs);
+
+					switch(returnType) {
+						case 0: // void
+							return 0;
+						case 1:
+							// int
+							return ret;
+						case 2:
+							// float
+							var view = new Float32Array(memory.buffer, 0, 1);
+							view[0] = ret;
+							return 0;
+						case 3:
+							// boxed object
+							var handle = bridgeObjects.length;
+							bridgeObjects.push({ refcount: 1, object: ret });
+							return handle;
+						case 4:
+							// ubyte[] into given buffer
+						case 5:
+							// malloc'd ubyte[]
+						case 6:
+							// string into given buffer
+						case 7:
+							// malloc'd string. it puts the length as an int before the string, then returns the pointer.
+							var te = new TextEncoder();
+							var s = te.encode(ret);
+							var ptr = bridge_malloc(s.byteLength + 4);
+							var view = new Uint32Array(memory.buffer, ptr, 1);
+							view[0] = s.byteLength;
+							var view2 = new Uint8Array(memory.buffer, ptr + 4, s.length);
+							view2.set(s);
+							return ptr;
+						case 8:
+							// return the function itself, so box it up but do not actually call it
+					}
+					return -1;
+				},
+				retain: function(handle) {
+					bridgeObjects[handle].refcount++;
+				},
+				release: function(handle) {
+					bridgeObjects[handle].refcount--;
+					if(bridgeObjects[handle].refcount <= 0) {
+						//console.log("freeing " + handle);
+						bridgeObjects[handle] = null;
+						if(handle + 1 == bridgeObjects.length)
+							bridgeObjects.pop();
+					}
+				},
+				abort: function() {
+					var i = document.getElementById("stdout");
+					i.innerHTML += "<div style='color: red;'>Aborted</div>";
+					throw "aborted";
+				},
+				// exceptions are never thrown, the imports are only there for the cleanup code of destructors
+				__cpp_exception: new WebAssembly.Tag({ parameters: ["i32"] }),
+				_Unwind_CallPersonality: function() { return 0; },
+				_d_eh_enter_catch: function() { return 0; },
+				_Unwind_Resume: function() {},
+				// string comparison (the D code calls the libc function)
+				memcmp: function(a, b, n) {
+					const x = new Uint8Array(memory.buffer, a, n);
+					const y = new Uint8Array(memory.buffer, b, n);
+					for (let i = 0; i < n; i++) {
+						if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+					}
+					return 0;
+				},
+				sin: Math.sin,
+				cos: Math.cos,
+				startLoop: function() {
+					const tick = () => {
+						exports.frame();
+						requestAnimationFrame(tick);
+					};
+					requestAnimationFrame(tick);
+				},
+				powLinear: c => Math.pow(c, 2.2),
+				registerKey: (id, len, ptr) => { keyIds.set(decode(len, ptr), id); },
+				keyDown: id => keyState[id],
+				mouseX: () => mouse.x,
+				mouseY: () => mouse.y,
+				glInit: (width, height) => {
+					const canvas = document.createElement("canvas");
+					canvas.width = width;
+					canvas.height = height;
+					// one canvas pixel per screen pixel, otherwise the browser filters the result
+					canvas.style.width = width / devicePixelRatio + "px";
+					canvas.style.height = height / devicePixelRatio + "px";
+					document.getElementById("view").appendChild(canvas);
+					gl = canvas.getContext("webgl2", { antialias: false, alpha: false });
+					if (!gl) throw "WebGL2 not supported";
+					if (!gl.getExtension("EXT_color_buffer_float")) throw "EXT_color_buffer_float not supported";
+					// additive blending of 32 bit floats for the reference
+					if (!gl.getExtension("EXT_float_blend")) throw "EXT_float_blend not supported";
+					canvas.addEventListener("mousemove", e => {
+						const r = canvas.getBoundingClientRect();
+						mouse.x = (e.clientX - r.left) * canvas.width / r.width;
+						mouse.y = canvas.height - (e.clientY - r.top) * canvas.height / r.height;
+					});
+				},
+				glCreateProgram: (vsLen, vsPtr, fsLen, fsPtr) => {
+					const program = gl.createProgram();
+					gl.attachShader(program, compileShader(gl.VERTEX_SHADER, decode(vsLen, vsPtr)));
+					gl.attachShader(program, compileShader(gl.FRAGMENT_SHADER, decode(fsLen, fsPtr)));
+					gl.linkProgram(program);
+					if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw gl.getProgramInfoLog(program);
+					return glHold(program);
+				},
+				glUseProgram: h => gl.useProgram(glObjects[h]),
+				glGetUniformLocation: (h, len, ptr) => glHold(gl.getUniformLocation(glObjects[h], decode(len, ptr))),
+				glUniform1i: (l, v) => gl.uniform1i(glObjects[l], v),
+				glUniform1f: (l, v) => gl.uniform1f(glObjects[l], v),
+				glUniform2f: (l, x, y) => gl.uniform2f(glObjects[l], x, y),
+				glUniform3f: (l, x, y, z) => gl.uniform3f(glObjects[l], x, y, z),
+				glUniformMatrix4fv: (l, len, ptr) => gl.uniformMatrix4fv(glObjects[l], false, floats(ptr, len)),
+				glCreateMesh: (len, ptr) => {
+					const array = gl.createVertexArray();
+					gl.bindVertexArray(array);
+					gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+					gl.bufferData(gl.ARRAY_BUFFER, floats(ptr, len), gl.STATIC_DRAW);
+					for (let i = 0; i < 4; i++) {
+						gl.enableVertexAttribArray(i);
+						gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 48, i * 12);
+					}
+					gl.bindVertexArray(null);
+					return glHold(array);
+				},
+				glBindMesh: h => gl.bindVertexArray(glObjects[h]),
+				glDrawTriangles: (first, count) => gl.drawArrays(gl.TRIANGLES, first, count),
+				glDrawFullscreen: () => { gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); },
+				glCreateTexture: (format, width, height) => {
+					const t = gl.createTexture();
+					gl.activeTexture(gl.TEXTURE0);
+					gl.bindTexture(gl.TEXTURE_2D, t);
+					gl.texStorage2D(gl.TEXTURE_2D, 1, formats()[format], width, height);
+					gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+					gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+					return glHold(t);
+				},
+				glBindTexture: (unit, h) => {
+					gl.activeTexture(gl.TEXTURE0 + unit);
+					gl.bindTexture(gl.TEXTURE_2D, glObjects[h]);
+				},
+				glCreateRenderbuffer: (format, width, height, samples) => {
+					const r = gl.createRenderbuffer();
+					gl.bindRenderbuffer(gl.RENDERBUFFER, r);
+					gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, formats()[format], width, height);
+					return glHold(r);
+				},
+				glCreateFramebuffer: () => glHold(gl.createFramebuffer()),
+				glAttachTexture: (fb, i, t) => {
+					gl.bindFramebuffer(gl.FRAMEBUFFER, glObjects[fb]);
+					gl.framebufferTexture2D(gl.FRAMEBUFFER, attachmentOf(i), gl.TEXTURE_2D, glObjects[t], 0);
+				},
+				glAttachRenderbuffer: (fb, i, r) => {
+					gl.bindFramebuffer(gl.FRAMEBUFFER, glObjects[fb]);
+					gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachmentOf(i), gl.RENDERBUFFER, glObjects[r]);
+				},
+				glFinishFramebuffer: (fb, count) => {
+					gl.bindFramebuffer(gl.FRAMEBUFFER, glObjects[fb]);
+					gl.drawBuffers(Array.from({ length: count }, (_, i) => gl.COLOR_ATTACHMENT0 + i));
+					const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+					if (status != gl.FRAMEBUFFER_COMPLETE) throw "framebuffer incomplete: " + status;
+				},
+				glBindFramebuffer: h => gl.bindFramebuffer(gl.FRAMEBUFFER, glObjects[h]),
+				glBlitFramebuffer: (src, dst, width, height) => {
+					gl.bindFramebuffer(gl.READ_FRAMEBUFFER, glObjects[src]);
+					gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, glObjects[dst]);
+					gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+				},
+				glViewport: (x, y, w, h) => gl.viewport(x, y, w, h),
+				glClearColorBuffer: (i, r, g, b, a) => gl.clearBufferfv(gl.COLOR, i, [r, g, b, a]),
+				glClearDepthBuffer: () => { gl.depthMask(true); gl.clearBufferfv(gl.DEPTH, 0, [1]); },
+				glDepthTest: on => on ? gl.enable(gl.DEPTH_TEST) : gl.disable(gl.DEPTH_TEST),
+				glAdditiveBlend: on => {
+					if (!on) { gl.disable(gl.BLEND); return; }
+					gl.enable(gl.BLEND);
+					gl.blendFunc(gl.ONE, gl.ONE);
+				},
+				measureError: (...handles) => measureError(handles)
+			}
+		};
+	WebAssembly.instantiate(bytes, importObject).then(result => {
+		exports = result.instance.exports;
+		memory = exports.memory;
+		bridge_malloc = exports.bridge_malloc;
+		exports._start();
+	});
+</script>
+</html>

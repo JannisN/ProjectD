@@ -30,6 +30,7 @@ Documentation of the algorithms:
 | `models.d` | box models of the blocks that are not full cubes (redstone parts, pistons, doors, stairs, plants, beds ...) |
 | `mesh.d`, `vmath.d` | chunk mesher (also feeds the ray tracing acceleration structures), camera/matrix math |
 | `renderer.d`, `gpu_data.d` | Vulkan renderer: rasterizer and hardware path tracer (ray queries, light grid, radiance cache, denoiser, see `shaders/common.glsl`); what it shares with the shaders |
+| `debug_view.d` | the list of debug views of the path tracer (F4, `/debug`), `shaders/debug.comp` draws them |
 | `lights.d` | list and grid of everything that glows, for the path tracer |
 | `blue_noise.d` | makes `textures/blue_noise.bin` (`textures/build.sh`) |
 | `capture.d`, `compare_images.d` | saving pictures with their full brightness, and a program that measures the error between two of them |
@@ -54,7 +55,7 @@ Documentation of the algorithms:
 The custom runtime does not pass command line arguments, so everything is configured with environment variables:
 `MC_HOST`, `MC_PORT`, `MC_NAME`, `MC_SEED`, `MC_WORLD` (server; save file, default `world.mcw`, `none` disables saving; minecarts and survival players are in a second file with `.state` at the end), `MC_GAMEMODE=creative|survival` (server; mode of new players, default creative), `MC_TEXTURES=8|16|128` (client; default 16), `MC_RENDERER=raster|pathtrace`, `MC_SCALE` (render resolution in percent, default 100), `MC_NO_RT=1`, `MC_VALIDATION=1`, `MC_TIME=<seconds>` (stops the sun at this time), `MC_PERF=<file.csv>` (writes the times of every frame).
 
-Controls: WASD, mouse, space (jump / fly up), shift (fly down), ctrl (sprint), F fly, left/right click break/place (left click on a creature hits it, right click also uses levers, doors, beds, treasure chests and minecarts, eats, shoots with the bow, puts on armor, and uses buckets, hoe, seeds and bones; with shift it places against levers and doors), shift gets out of a minecart, Q drop (survival mode, with ctrl the whole stack), middle click pick block, 1-9 / mouse wheel choose in the hotbar, E inventory, enter to chat, / to type a command, T textures, V anti aliasing on/off, G render scale 100/75/50 %, R switch renderer (reloads while a gun is in the hand in the survival mode, then use `/renderer`), F3 performance,
+Controls: WASD, mouse, space (jump / fly up), shift (fly down), ctrl (sprint), F fly, left/right click break/place (left click on a creature hits it, right click also uses levers, doors, beds, treasure chests and minecarts, eats, shoots with the bow, puts on armor, and uses buckets, hoe, seeds and bones; with shift it places against levers and doors), shift gets out of a minecart, Q drop (survival mode, with ctrl the whole stack), middle click pick block, 1-9 / mouse wheel choose in the hotbar, E inventory, enter to chat, / to type a command, T textures, V anti aliasing on/off, G render scale 100/75/50 %, R switch renderer (reloads while a gun is in the hand in the survival mode, then use `/renderer`), F3 performance, F4 what the passes of the path tracer write (shift + F4 backwards),
 with a gun left click shoots and right click aims, Esc release mouse (twice: quit).
 
 Render distance: `/distance <2-16>` while playing, or `MC_DISTANCE=<chunks>` when starting the client. The default is 6 chunks. The fog of the rasterizer moves with it; larger distances need more memory and take longer to load.
@@ -77,6 +78,7 @@ Enter opens the chat, `/` starts a command. Up / down recall what you typed befo
 | `/textures <8\|16\|128>` | texels per block |
 | `/perf [file]` | writes the times of every frame into a table (default `perf.csv`), again to stop |
 | `/tracing [part]` | turns parts of the path tracer on and off to compare: `lamps`, `temporal`, `spatial`, `cache`, `changes`, `bluenoise`, `variance` |
+| `/debug all\|off\|<view> [brightness]` | shows what a pass of the path tracer writes, `/debug` lists the views ([what they mean](documentation/pathtracing.md#16-looking-at-the-images)) |
 | `/reference <paths per pixel> [bounces] [file.pfm]` | the exact picture, averaged while the camera stands still. `/reference` alone goes back |
 | `/capture <file.pfm>` | saves the picture with its full brightness |
 | `/fly`, `/aa`, `/scale <25-100>`, `/renderer raster\|pathtrace`, `/clear` | settings of your client |

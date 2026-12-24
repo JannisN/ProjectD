@@ -71,6 +71,8 @@ struct RenderSettings {
 	bool antiAliasing = true;
 	uint textures = 1; // 0: 8 x 8, 1: 16 x 16, 2: 128 x 128 texels per block
 	float scale = 1; // resolution of the scene, 1: that of the window
+	uint debugView; // of the path tracer, see debug_view.d. 0: off
+	float debugBrightness = 1; // factor for the views that show light
 }
 
 struct Frame {
