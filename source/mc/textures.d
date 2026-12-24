@@ -15,8 +15,8 @@ enum int maxTextureLevels = 9;
 enum int materialCount = Material.max + 1;
 enum int layerGrassSide = materialCount, layerWoodTop = materialCount + 1;
 enum int textureLayers = materialCount + 2;
-enum int textureColumns = 5, textureRows = 4;
-static assert(textureColumns * textureRows == textureLayers);
+enum int textureColumns = 8, textureRows = 4;
+static assert(textureColumns * textureRows >= textureLayers);
 
 // texels of a tile
 int tileSize(int set) {

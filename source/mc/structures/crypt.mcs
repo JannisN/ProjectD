@@ -1,0 +1,458 @@
+# burial chambers full of cobwebs that are stitched together at random, a ladder leads down to them
+# format: see README.md in this folder
+mcstructure 1
+spacing 192
+chance 70
+tries 5
+radius 56
+pieces 40
+depth 9
+underground 14
+slope 3
+salt 131313
+foundation cobblestone
+
+block a stoneBricks:3 mossyCobblestone:2 gravel:1
+block b stoneBricks:4 mossyStoneBricks:3 cobblestone:1
+block c stoneBricks
+block n ladderNorth
+block L lantern
+block d cobweb
+block e cobweb:1 air:3
+block i torch:1 air:4
+block B bookshelf:1 cobweb:2
+block g stoneBrickSlab
+block $ treasureChest:1 stoneBricks:2
+block j cobweb:1 air:12
+block O obsidian
+block k treasureChest
+block l goldBlock
+block m planksSlab
+block o cobweb:1 air:8
+block p bookshelf
+block q cobweb:1 air:2
+connector > rooms air stoneBricks
+above ^ air stoneBricks
+pool rooms passage=7 crossing=4 bend=3 tombs=4 ossuary=2 chapel=2
+
+piece entrance
+repeat_up 1
+layer
+aaaaaaaaa
+aaaaaaaaa
+aaaaaaaaa
+aaaaaaaaa
+aaaaaaaaa
+aaaaaaaaa
+aaaaaaaaa
+aaaaaaaaa
+aaaaaaaaa
+layer
+bbbb>bbbb
+bL.....db
+b...b...b
+b...n...b
+>.......>
+b.......b
+b.......b
+b.......b
+bbbb>bbbb
+layer
+bbbb^bbbb
+b.......b
+b...b...b
+b...n...b
+^.......^
+b.......b
+b.......b
+b.......b
+bbbb^bbbb
+layer
+bbbbbbbbb
+b.......b
+b...b...b
+b...n...b
+b.......b
+b.......b
+b.......b
+bd.....db
+bbbbbbbbb
+layer
+bbbbbbbbb
+bcccccccb
+bcbbbbbcb
+bcb.n.bcb
+bcb...bcb
+bcb...bcb
+bcbbbbbcb
+bcccccccb
+bbbbbbbbb
+layer 3
+_________
+_________
+__bbbbb__
+__b.n.b__
+__b...b__
+__b...b__
+__bbbbb__
+_________
+_________
+
+piece passage
+layer
+aaaaa
+aaaaa
+aaaaa
+aaaaa
+aaaaa
+aaaaa
+aaaaa
+layer
+bb>bb
+b...b
+b...b
+bi..b
+b...b
+b...b
+bb>bb
+layer
+bb^bb
+b...b
+b...b
+b...b
+b...b
+b...b
+bb^bb
+layer
+bbbbb
+beeeb
+b...b
+b...b
+b...b
+beeeb
+bbbbb
+layer
+bbbbb
+bbbbb
+bbbbb
+bbbbb
+bbbbb
+bbbbb
+bbbbb
+
+piece crossing
+limit 8
+layer
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+layer
+bbb>bbb
+bc...cb
+b.....b
+>..L..>
+b.....b
+bc...cb
+bbb>bbb
+layer
+bbb^bbb
+bc...cb
+b.....b
+^.....^
+b.....b
+bc...cb
+bbb^bbb
+layer
+bbbbbbb
+bc...cb
+b.....b
+b.....b
+b.....b
+bc...cb
+bbbbbbb
+layer
+bbbbbbb
+bc...cb
+b.....b
+b..d..b
+b.....b
+bc...cb
+bbbbbbb
+layer
+bbbbbbb
+bbbbbbb
+bbbbbbb
+bbbbbbb
+bbbbbbb
+bbbbbbb
+bbbbbbb
+
+piece bend
+layer
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+layer
+bbb>bbb
+bB....b
+b.....b
+b.....>
+b.....b
+bd....b
+bbbbbbb
+layer
+bbb^bbb
+b.....b
+b.....b
+b.....^
+b.....b
+b.....b
+bbbbbbb
+layer
+bbbbbbb
+bd....b
+b.....b
+b.....b
+b.....b
+b.....b
+bbbbbbb
+layer
+bbbbbbb
+bbbbbbb
+bbbbbbb
+bbbbbbb
+bbbbbbb
+bbbbbbb
+bbbbbbb
+
+piece tombs
+limit 6
+min_depth 1
+layer
+aaaaaaaaaaa
+aaaaaaaaaaa
+aaaaaaaaaaa
+aaaaaaaaaaa
+aaaaaaaaaaa
+aaaaaaaaaaa
+aaaaaaaaaaa
+aaaaaaaaaaa
+aaaaaaaaaaa
+layer
+bbbbb>bbbbb
+b.........b
+b.$c...cc.b
+b.cc...cc.b
+b....L....b
+b.cc...cc.b
+b.cc...c$.b
+b.........b
+bbbbb>bbbbb
+layer
+bbbbb^bbbbb
+b.........b
+b.gg...gg.b
+b.gg...gg.b
+b.........b
+b.gg...gg.b
+b.gg...gg.b
+b.........b
+bbbbb^bbbbb
+layer
+bbbbbbbbbbb
+b.........b
+b.........b
+b.........b
+b.........b
+b.........b
+b.........b
+b.........b
+bbbbbbbbbbb
+layer
+bbbbbbbbbbb
+bjjjjjjjjjb
+bjjjjjjjjjb
+bjjjjjjjjjb
+bjjjjjjjjjb
+bjjjjjjjjjb
+bjjjjjjjjjb
+bjjjjjjjjjb
+bbbbbbbbbbb
+layer
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+
+piece chapel
+limit 1
+min_depth 2
+layer
+aaaaaaaaaaaaa
+aaaaaaaaaaaaa
+aaaaaaaaaaaaa
+aaaaaaaaaaaaa
+aaaaaaaaaaaaa
+aaaaaaaaaaaaa
+aaaaaaaaaaaaa
+aaaaaaaaaaaaa
+aaaaaaaaaaaaa
+aaaaaaaaaaaaa
+aaaaaaaaaaaaa
+aaaaaaaaaaaaa
+aaaaaaaaaaaaa
+aaaaaaaaaaaaa
+aaaaaaaaaaaaa
+layer
+bbbbbbbbbbbbb
+bk..ccccc...b
+b...ccccc...b
+b..ccccccc..b
+b...........b
+b...........b
+b...mm.mm...b
+b..c.....c..b
+b...mm.mm...b
+b...........b
+b...mm.mm...b
+b..c.....c..b
+b...........b
+b..........pb
+bbbbbb>bbbbbb
+layer
+bbbbbbbbbbbbb
+b...OOOOO...b
+b...L.k.L...b
+b..c.....c..b
+b...........b
+b...........b
+b...........b
+b..c.....c..b
+b...........b
+b...........b
+b...........b
+b..c.....c..b
+b...........b
+b...........b
+bbbbbb^bbbbbb
+layer
+bbbbbbbbbbbbb
+b.....l.....b
+b...........b
+b..c.....c..b
+b...........b
+b...........b
+b...........b
+b..c.....c..b
+b...........b
+b...........b
+b...........b
+b..c.....c..b
+b...........b
+b...........b
+bbbbbbbbbbbbb
+layer 3
+bbbbbbbbbbbbb
+b...........b
+b...........b
+b..c.....c..b
+b...........b
+b...........b
+b...........b
+b..c.....c..b
+b...........b
+b...........b
+b...........b
+b..c.....c..b
+b...........b
+b...........b
+bbbbbbbbbbbbb
+layer
+bbbbbbbbbbbbb
+booooooooooob
+booooooooooob
+booooooooooob
+booooooooooob
+booooooooooob
+booooooooooob
+booooooooooob
+booooooooooob
+booooooooooob
+booooooooooob
+booooooooooob
+booooooooooob
+booooooooooob
+bbbbbbbbbbbbb
+layer
+bbbbbbbbbbbbb
+bbbbbbbbbbbbb
+bbbbbbbbbbbbb
+bbbbbbbbbbbbb
+bbbbbbbbbbbbb
+bbbbbbbbbbbbb
+bbbbbbbbbbbbb
+bbbbbbbbbbbbb
+bbbbbbbbbbbbb
+bbbbbbbbbbbbb
+bbbbbbbbbbbbb
+bbbbbbbbbbbbb
+bbbbbbbbbbbbb
+bbbbbbbbbbbbb
+bbbbbbbbbbbbb
+
+piece ossuary
+limit 4
+min_depth 1
+layer
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+layer
+bbbbbbb
+bpqkqqb
+bqqqqqb
+bqqqqqb
+bqqqqqb
+bqq.qqb
+bbb>bbb
+layer
+bbbbbbb
+bqqqqqb
+bqqqqqb
+bqqqqqb
+bqqqqqb
+bqq.qqb
+bbb^bbb
+layer
+bbbbbbb
+bqqqqqb
+bqqqqqb
+bqqqqqb
+bqqqqqb
+bqqqqqb
+bbbbbbb
+layer
+bbbbbbb
+bbbbbbb
+bbbbbbb
+bbbbbbb
+bbbbbbb
+bbbbbbb
+bbbbbbb

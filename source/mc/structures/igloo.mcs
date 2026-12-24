@@ -1,0 +1,118 @@
+# a house of snow
+# format: see README.md in this folder
+mcstructure 1
+spacing 88
+chance 55
+salt 1212
+slope 3
+foundation snow
+biomes snow taiga
+
+block n snow
+block a snow:6 ice:1
+block I ice
+block r woolRed
+block F furnace
+block t craftingTable
+block u woolBlue
+block w woolWhite
+block $ treasureChest
+block L lantern
+layer
+____nnn____
+__nnnnnnn__
+_nnnnnnnnn_
+_nnnrrrnnn_
+nnnnrrrnnnn
+nnnnrrrnnnn
+nnnnrrrnnnn
+_nnnrrrnnn_
+_nnnnnnnnn_
+__nnnnnnn__
+____nnn____
+____nnn____
+____nnn____
+layer
+____aaa____
+__aaa.aaa__
+_aa..Lwuaa_
+_a.....u.a_
+aaF......aa
+a.........a
+aat.....$aa
+_a.......a_
+_aa.....aa_
+__a_n.n_a__
+____n.n____
+____n.n____
+____n.n____
+layer
+___________
+___aaaaa___
+__a.....a__
+_a.......a_
+_a.......a_
+_I.......I_
+_a.......a_
+_a.......a_
+__a.....a__
+____n.n____
+____n.n____
+____n.n____
+____n.n____
+layer
+___________
+____aaa____
+__aaaaaaa__
+__aa...aa__
+_aa.....aa_
+_aa.....aa_
+_aa.....aa_
+__aa...aa__
+__aaaaaaa__
+____nnn____
+____nnn____
+____nnn____
+____nnn____
+layer
+___________
+___________
+____aaa____
+___aaaaa___
+__aaaaaaa__
+__aaa.aaa__
+__aaaaaaa__
+___aaaaa___
+____aaa____
+___________
+___________
+___________
+___________
+layer
+___________
+___________
+___________
+___________
+___________
+_____a_____
+___________
+___________
+___________
+___________
+___________
+___________
+___________
+layer
+___________
+___________
+___________
+___________
+___________
+___________
+___________
+___________
+___________
+___________
+___________
+___________
+___________

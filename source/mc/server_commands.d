@@ -56,7 +56,7 @@ void runCommand(ref Server server, ServerClient* c, const(char)[] line) {
 		reply(c, "/list  /seed  /time [day|noon|night|midnight|seconds]  /spawn");
 		reply(c, "/tp <player>  /tp <x> <z>  /tp <x> <y> <z>  (~ is your position)");
 		reply(c, "/setblock <x> <y> <z> <block>  /fill <from x y z> <to x y z> <block>");
-		reply(c, "/locate <watchtower|cabin|village|dungeon>  /summon <human|sheep|pig|chicken|zombie|minecart>");
+		reply(c, "/locate <structure>  /summon <creature or minecart>");
 		reply(c, "/gamemode <creative|survival> [player]  /give <item> [count]");
 	} else if (name == "gamemode") {
 		gameMode(server, c, cmd);
@@ -146,7 +146,7 @@ private void summon(ref Server server, ServerClient* c, ref const Command cmd) {
 		if (cmd.count == 1 && entityTypes[i].name == cmd.args[0]) kind = i;
 	}
 	if (kind < 0) {
-		reply(c, "usage: /summon <human|sheep|pig|chicken|zombie|minecart>");
+		reply(c, "usage: /summon <human|sheep|pig|chicken|cow|zombie|skeleton|spider|creeper|minecart>");
 		return;
 	}
 	// two blocks in front of the player
@@ -170,8 +170,7 @@ private void setTime(ref Server server, ServerClient* c, ref const Command cmd) 
 		reply(c, "usage: /time [day|noon|night|midnight|seconds]");
 		return;
 	}
-	server.time = t;
-	server.broadcast(MsgType.timeUpdate, (ref Writer w) { w.f32(t); });
+	server.setTime(t);
 	reply(c, "time set");
 }
 
@@ -241,11 +240,17 @@ private void fill(ref Server server, ServerClient* c, ref const Command cmd) {
 private void locate(ref Server server, ServerClient* c, ref const Command cmd) {
 	loadStructures();
 	int which = -1;
-	foreach (s; 0 .. structureCount) {
+	foreach (s; 0 .. activeStructures()) {
 		if (cmd.count == 1 && structures[s].name == cmd.args[0]) which = s;
 	}
 	if (which < 0) {
-		reply(c, "usage: /locate <watchtower|cabin|village|dungeon>");
+		char[200] names = 0;
+		int n = 0;
+		foreach (s; 0 .. activeStructures()) {
+			n += snprintf(names.ptr + n, names.length - n, "%s%.*s", n > 0 ? "|".ptr : "".ptr, cast(int) structures[s].name.length, structures[s].name.ptr);
+			if (n >= names.length) break;
+		}
+		reply(c, "usage: /locate <%s>", names.ptr);
 		return;
 	}
 	int spacing = structures[which].spacing;
@@ -254,8 +259,8 @@ private void locate(ref Server server, ServerClient* c, ref const Command cmd) {
 	int nearestX, nearestZ;
 	foreach (dz; -12 .. 13) {
 		foreach (dx; -12 .. 13) {
-			Layout layout = void;
-			if (!structureInCell(which, cellX + dx, cellZ + dz, server.seed, layout)) continue;
+			const(Layout)* layout = structureInCell(which, cellX + dx, cellZ + dz, server.seed);
+			if (layout is null) continue;
 			Part p = layout.parts[0];
 			long ex = p.x + p.sizeX / 2 - cast(int) c.x, ez = p.z + p.sizeZ / 2 - cast(int) c.z;
 			long distance = ex * ex + ez * ez;

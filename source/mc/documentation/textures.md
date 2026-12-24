@@ -18,7 +18,7 @@ The price of images is repetition: the pattern returns after 4 blocks (2 for the
 
 ## 1. The files
 
-`color_R.png` and `normal_R.png` for $R=8,16,128$. Each one is a grid of $5\times4$ tiles, one per material in the order of `Material` (`mesh.d`),
+`color_R.png` and `normal_R.png` for $R=8,16,128$. Each one is a grid of $8\times4$ tiles, one per material in the order of `Material` (`mesh.d`),
 then the side of grass and the cut face of wood.
 
 - **Colors** are stored as sRGB, the gpu converts them to linear values when it reads them. They have the usual color of the material. The
@@ -68,7 +68,12 @@ $h$ is the height in blocks.
 |---|---|
 | stone | several octaves of noise, cracks are deeper and darker |
 | ores | stone with lumps: some of the cells stick out and get the color of the ore |
-| cobblestone | cells as domes, dark joints, a shade per stone |
+| cobblestone | cells as domes, dark joints, a shade per stone. With patches of green on the mossy one |
+| stone bricks, bricks | rows that are moved by half a brick, deep joints, a shade per brick |
+| sandstone | layers of slightly different shades |
+| gravel | small cells in different greys |
+| hay, bookshelf | bundles of stalks; rows of book spines between boards |
+| ice | smooth, with a few light cracks |
 | planks | four boards per block with gaps, grain bent by noise and around knots |
 | bark | cells stretched along the trunk, deep furrows between plates |
 | cut wood | rings around the middle, slightly bent |

@@ -1,0 +1,85 @@
+# a well in the desert
+# format: see README.md in this folder
+mcstructure 1
+spacing 112
+chance 80
+tries 6
+salt 424243
+slope 2
+ground 3
+foundation sandstone
+biomes desert
+
+block S sandstone
+block ~ water
+block a sandstoneSlab
+layer
+_________
+_________
+__SSSSS__
+__SSSSS__
+__SSSSS__
+__SSSSS__
+__SSSSS__
+_________
+_________
+layer 2
+_________
+_________
+__SSSSS__
+__S~~~S__
+__S~~~S__
+__S~~~S__
+__SSSSS__
+_________
+_________
+layer
+_________
+_SSSSSSS_
+_SSSSSSS_
+_SS~~~SS_
+_SS~~~SS_
+_SS~~~SS_
+_SSSSSSS_
+_SSSSSSS_
+_________
+layer
+_________
+_......._
+_.SaaaS._
+_.a...a._
+_.a...a._
+_.a...a._
+_.SaaaS._
+_......._
+_________
+layer 2
+_________
+_......._
+_.S...S._
+_......._
+_......._
+_......._
+_.S...S._
+_......._
+_________
+layer
+_________
+_......._
+_.aaaaa._
+_.aSSSa._
+_.aSSSa._
+_.aSSSa._
+_.aaaaa._
+_......._
+_________
+layer
+_________
+_......._
+_......._
+_......._
+_...a..._
+_......._
+_......._
+_......._
+_________

@@ -38,26 +38,52 @@ struct ModelBox {
 	}
 }
 
-enum int maxModelBoxes = 20;
+enum int maxModelBoxes = 22;
 
 // bits of the connections of a model: which neighbours a wire runs to (any redstone part),
 // for levers and inverters which neighbours are wires
-enum uint connectWest = 1, connectEast = 2, connectNorth = 4, connectSouth = 8, connectUp = 16;
+// for glass and fences the neighbours that continue them
+enum uint connectWest = 1, connectEast = 2, connectNorth = 4, connectSouth = 8, connectUp = 16, connectDown = 32;
 
 bool hasModel(ubyte block) {
 	return (block >= Block.redstoneBlock && block <= Block.inverterOff) || (block >= Block.pistonDown && block <= Block.stickyPistonHeadEast) || block == Block.torch
-		|| isRail(block) || block == Block.craftingTable || block == Block.furnace;
+		|| isRail(block) || block == Block.craftingTable || block == Block.furnace || block == Block.glass || block >= Block.pumpkin;
 }
 
 // can the player not walk through it
 bool hasCollision(ubyte block) {
-	if (isRail(block)) return false;
+	if (isRail(block) || isLadder(block) || (isPlant(block) && block != Block.cactus && block != Block.lilyPad)) return false;
 	switch (block) {
-		case Block.air, Block.water, Block.torch, Block.leverOff, Block.leverOn, Block.wireOff, Block.wireOn, Block.inverterOn, Block.inverterOff:
+		case Block.air, Block.water, Block.lava, Block.torch, Block.leverOff, Block.leverOn, Block.wireOff, Block.wireOn, Block.inverterOn, Block.inverterOff,
+			Block.cobweb, Block.campfire:
 			return false;
 		default:
 			return true;
 	}
+}
+
+// the boxes that the player cannot enter, in blocks. Returns how many there are
+int collisionBoxes(ubyte block, ref float[3][2] lo, ref float[3][2] hi) {
+	if (isStairs(block)) {
+		lo[0] = lo[1] = [0.0f, 0.0f, 0.0f];
+		hi[0] = [1.0f, 0.5f, 1.0f];
+		hi[1] = [1.0f, 1.0f, 1.0f];
+		// the upper step
+		lo[1][1] = 0.5f;
+		int side = sideOf(block);
+		if (side == 0) hi[1][2] = 0.5f;
+		else if (side == 1) lo[1][0] = 0.5f;
+		else if (side == 2) lo[1][2] = 0.5f;
+		else hi[1][0] = 0.5f;
+		return 2;
+	}
+	if (isDoor(block) || isSlab(block) || isBed(block) || block == Block.cactus || block == Block.lantern || block == Block.farmland || block == Block.lilyPad) {
+		selectionBounds(block, lo[0], hi[0]);
+	} else {
+		lo[0] = [0.0f, 0.0f, 0.0f];
+		hi[0] = [1.0f, 1.0f, 1.0f];
+	}
+	return 1;
 }
 
 // the box the player aims at, in blocks
@@ -78,7 +104,65 @@ void selectionBounds(ubyte block, ref float[3] lo, ref float[3] hi) {
 		hi[1] = shape >= 2 && shape <= 5 ? 9 / 16.0f : 2 / 16.0f;
 		return;
 	}
+	if (isSlab(block)) {
+		hi[1] = 0.5f;
+		return;
+	}
+	if (isLadder(block)) {
+		int side = sideOf(block);
+		if (side == 0) hi[2] = 2 / 16.0f;
+		else if (side == 1) lo[0] = 14 / 16.0f;
+		else if (side == 2) lo[2] = 14 / 16.0f;
+		else hi[0] = 2 / 16.0f;
+		return;
+	}
+	if (isBed(block)) {
+		hi[1] = 0.5f;
+		return;
+	}
 	switch (block) {
+		case Block.farmland:
+			hi[1] = 15 / 16.0f;
+			break;
+		case Block.lilyPad:
+			lo = [1 / 16.0f, 0.0f, 1 / 16.0f];
+			hi = [15 / 16.0f, 1 / 16.0f, 15 / 16.0f];
+			break;
+		case Block.campfire:
+			lo = [1 / 16.0f, 0.0f, 1 / 16.0f];
+			hi = [15 / 16.0f, 9 / 16.0f, 15 / 16.0f];
+			break;
+		case Block.wheatSown, Block.wheatLow:
+			hi[1] = block == Block.wheatSown ? 4 / 16.0f : 7 / 16.0f;
+			break;
+		case Block.oakSapling, Block.birchSapling, Block.spruceSapling:
+			lo = [3 / 16.0f, 0.0f, 3 / 16.0f];
+			hi = [13 / 16.0f, 14 / 16.0f, 13 / 16.0f];
+			break;
+		case Block.cactus:
+			lo = [1 / 16.0f, 0.0f, 1 / 16.0f];
+			hi = [15 / 16.0f, 1.0f, 15 / 16.0f];
+			break;
+		case Block.tallGrass, Block.deadBush:
+			lo = [2 / 16.0f, 0.0f, 2 / 16.0f];
+			hi = [14 / 16.0f, 12 / 16.0f, 14 / 16.0f];
+			break;
+		case Block.poppy, Block.dandelion, Block.cornflower, Block.redMushroom, Block.brownMushroom:
+			lo = [5 / 16.0f, 0.0f, 5 / 16.0f];
+			hi = [11 / 16.0f, 10 / 16.0f, 11 / 16.0f];
+			break;
+		case Block.lantern:
+			lo = [5 / 16.0f, 0.0f, 5 / 16.0f];
+			hi = [11 / 16.0f, 11 / 16.0f, 11 / 16.0f];
+			break;
+		case Block.fence:
+			lo = [4 / 16.0f, 0.0f, 4 / 16.0f];
+			hi = [12 / 16.0f, 1.0f, 12 / 16.0f];
+			break;
+		case Block.treasureChest:
+			lo = [1 / 16.0f, 0.0f, 1 / 16.0f];
+			hi = [15 / 16.0f, 14 / 16.0f, 15 / 16.0f];
+			break;
 		case Block.leverOff, Block.leverOn:
 			lo = [4 / 16.0f, 0.0f, 1 / 16.0f];
 			hi = [12 / 16.0f, 12 / 16.0f, 15 / 16.0f];
@@ -317,6 +401,276 @@ private void furnaceModel(ref Builder m) {
 	m.add(0.2f, 9, 3, 15.8f, 11, 13, dark);
 }
 
+// only the frame, and none between panes that touch, so that a window of several blocks is one pane
+private void glassModel(ref Builder m, uint connections) {
+	enum float[3] frame = [0.78f, 0.88f, 0.92f];
+	bool west = (connections & connectWest) != 0, east = (connections & connectEast) != 0, north = (connections & connectNorth) != 0;
+	bool south = (connections & connectSouth) != 0, up = (connections & connectUp) != 0, down = (connections & connectDown) != 0;
+	foreach (i; 0 .. 4) {
+		bool a = (i & 1) != 0, b = (i & 2) != 0;
+		float u = a ? 15 : 0, v = b ? 15 : 0;
+		if (!(a ? up : down) && !(b ? south : north)) m.add(0, u, v, 16, u + 1, v + 1, frame); // along x
+		if (!(a ? east : west) && !(b ? south : north)) m.add(u, 1, v, u + 1, 15, v + 1, frame); // along y
+		if (!(a ? east : west) && !(b ? up : down)) m.add(u, v, 1, u + 1, v + 1, 15, frame); // along z
+	}
+}
+
+private void pumpkinModel(ref Builder m, bool lit) {
+	enum float[3] body_ = [0.86f, 0.44f, 0.08f], groove = [0.62f, 0.28f, 0.04f], stem = [0.30f, 0.36f, 0.12f], fire = [1.00f, 0.72f, 0.22f];
+	m.add(0.6f, 0, 0.6f, 15.4f, 15, 15.4f, groove);
+	// ribs
+	foreach (i; 0 .. 3) {
+		float a = 0.8f + i * 5.2f;
+		m.add(a, 0.4f, 0, a + 4, 15.4f, 16, body_);
+		m.add(0, 0.4f, a, 16, 15.4f, a + 4, body_);
+	}
+	m.add(7, 15, 7, 9, 16, 9, stem);
+	if (lit) {
+		// eyes and mouth on all four sides, there is no front
+		foreach (i; 0 .. 2) {
+			float a = i ? 10 : 3;
+			m.add(a, 9, -0.1f, a + 3, 12, 16.1f, fire, true);
+			m.add(-0.1f, 9, a, 16.1f, 12, a + 3, fire, true);
+		}
+		m.add(3, 3, -0.1f, 13, 6, 16.1f, fire, true);
+		m.add(-0.1f, 3, 3, 16.1f, 6, 13, fire, true);
+	}
+}
+
+private void chestModel(ref Builder m) {
+	enum float[3] wood = [0.52f, 0.33f, 0.13f], dark = [0.28f, 0.17f, 0.07f], gold = [0.92f, 0.70f, 0.20f];
+	m.add(1, 0, 1, 15, 9, 15, wood);
+	m.add(1.3f, 9, 1.3f, 14.7f, 10, 14.7f, dark);
+	m.add(1, 10, 1, 15, 14, 15, wood);
+	// golden bands and locks
+	foreach (i; 0 .. 2) {
+		float a = i ? 11.5f : 3;
+		m.add(a, 0, 0.7f, a + 1.5f, 14.3f, 15.3f, gold);
+	}
+	m.add(6.8f, 7, 0.4f, 9.2f, 11, 15.6f, gold);
+	m.add(0.7f, 0, 0.7f, 15.3f, 1.2f, 15.3f, dark);
+}
+
+private void lanternModel(ref Builder m) {
+	enum float[3] iron = [0.20f, 0.21f, 0.24f], fire = [1.00f, 0.72f, 0.32f];
+	m.add(5, 0, 5, 11, 1, 11, iron);
+	m.add(5.6f, 1, 5.6f, 10.4f, 7, 10.4f, fire, true);
+	foreach (i; 0 .. 4) {
+		float x = (i & 1) ? 10 : 5, z = (i & 2) ? 10 : 5;
+		m.add(x, 1, z, x + 1, 7, z + 1, iron);
+	}
+	m.add(5, 7, 5, 11, 8, 11, iron);
+	m.add(6, 8, 6, 10, 9.5f, 10, iron);
+	m.add(7.5f, 9.5f, 7, 8.5f, 11, 9, iron);
+}
+
+private void fenceModel(ref Builder m, uint connections) {
+	enum float[3] wood = [0.66f, 0.49f, 0.27f];
+	m.add(6, 0, 6, 10, 16, 10, wood);
+	foreach (i; 0 .. 2) {
+		float y = i ? 11 : 5;
+		if (connections & connectWest) m.add(0, y, 7, 6, y + 3, 9, wood);
+		if (connections & connectEast) m.add(10, y, 7, 16, y + 3, 9, wood);
+		if (connections & connectNorth) m.add(7, y, 0, 9, y + 3, 6, wood);
+		if (connections & connectSouth) m.add(7, y, 10, 9, y + 3, 16, wood);
+	}
+}
+
+private void ladderModel(ref Builder m, int side) {
+	enum float[3] wood = [0.62f, 0.44f, 0.22f], rung = [0.52f, 0.36f, 0.17f];
+	// u along the wall, away from it: out
+	void part(float u0, float v0, float u1, float v1, float from, float to, float[3] color) {
+		if (side == 0) m.add(u0, v0, from, u1, v1, to, color);
+		else if (side == 1) m.add(16 - to, v0, u0, 16 - from, v1, u1, color);
+		else if (side == 2) m.add(u0, v0, 16 - to, u1, v1, 16 - from, color);
+		else m.add(from, v0, u0, to, v1, u1, color);
+	}
+	part(2, 0, 4, 16, 0.2f, 1.8f, wood);
+	part(12, 0, 14, 16, 0.2f, 1.8f, wood);
+	foreach (i; 0 .. 4) part(1, 1.2f + i * 4, 15, 2.8f + i * 4, 0.6f, 2, rung);
+}
+
+// what a stalk or blade is made of: a thin box that leans and is turned around the middle of the block
+private void blade(ref Builder m, float x, float z, float width, float height, float leanSin, float leanCos, float turnSin, float turnCos, float[3] color) {
+	int i = m.count;
+	m.add(8 + x - width * 0.5f, 0, 8 + z - 0.25f, 8 + x + width * 0.5f, height, 8 + z + 0.25f, color);
+	ModelBox* b = &(*m.boxes)[i];
+	b.tiltSin = leanSin;
+	b.tiltCos = leanCos;
+	b.pivot = [0, 8 + z];
+	b.turnSin = turnSin;
+	b.turnCos = turnCos;
+}
+
+private void bedModel(ref Builder m, ubyte block) {
+	enum float[3] wood = [0.50f, 0.33f, 0.16f], sheet = [0.88f, 0.88f, 0.86f], cover = [0.70f, 0.09f, 0.08f], fold = [0.85f, 0.30f, 0.26f];
+	int side = sideOf(block);
+	// v from the foot end to the head end of this half
+	void part(float u0, float y0, float v0, float u1, float y1, float v1, float[3] color) {
+		if (side == 0) m.add(u0, y0, 16 - v1, u1, y1, 16 - v0, color);
+		else if (side == 1) m.add(v0, y0, u0, v1, y1, u1, color);
+		else if (side == 2) m.add(u0, y0, v0, u1, y1, v1, color);
+		else m.add(16 - v1, y0, u0, 16 - v0, y1, u1, color);
+	}
+	bool head = isBedHead(block);
+	float leg = head ? 13 : 0;
+	part(0, 0, leg, 3, 3, leg + 3, wood);
+	part(13, 0, leg, 16, 3, leg + 3, wood);
+	part(0, 3, 0, 16, 5, 16, wood);
+	if (head) {
+		part(0.5f, 5, 0, 15.5f, 7.4f, 15, sheet);
+		part(2, 7.4f, 7, 14, 9, 14, sheet);
+		part(0.2f, 5.2f, 0, 15.8f, 8, 4, fold);
+		part(0, 3, 15, 16, 11, 16, wood);
+	} else {
+		part(0.2f, 5, 1, 15.8f, 8, 16, cover);
+		part(0, 3, 0, 16, 8.5f, 1, wood);
+	}
+}
+
+private void campfireModel(ref Builder m) {
+	enum float[3] log = [0.36f, 0.24f, 0.12f], end = [0.62f, 0.46f, 0.26f], ash = [0.22f, 0.21f, 0.20f], stone = [0.42f, 0.42f, 0.43f];
+	m.add(3, 0, 3, 13, 1, 13, ash);
+	foreach (i; 0 .. 4) {
+		float a = (i & 1) ? 12 : 1, b = (i & 2) ? 12 : 1;
+		m.add(a, 0, b, a + 3, 2.4f, b + 3, stone);
+	}
+	m.add(2, 1, 4.5f, 14, 3.4f, 7, log);
+	m.add(2, 1, 9, 14, 3.4f, 11.5f, log);
+	m.add(4.5f, 3.4f, 2, 7, 5.6f, 14, log);
+	m.add(9, 3.4f, 2, 11.5f, 5.6f, 14, log);
+	m.add(1.9f, 1.4f, 5, 14.1f, 3, 6.5f, end);
+	m.add(1.9f, 1.4f, 9.5f, 14.1f, 3, 11, end);
+	m.add(5, 2, 5, 11, 6.4f, 11, [1.00f, 0.32f, 0.05f], true);
+	m.add(6, 6.4f, 6, 10, 9.5f, 10, [1.00f, 0.52f, 0.10f], true);
+	m.add(7.1f, 9.5f, 7.1f, 9, 12.5f, 9, [1.00f, 0.82f, 0.35f], true);
+}
+
+private void cobwebModel(ref Builder m) {
+	enum float[3] thread = [0.82f, 0.84f, 0.86f];
+	// threads across the middle and rings between them, on two planes that cross
+	foreach (plane; 0 .. 2) {
+		int first = m.count;
+		foreach (i; 0 .. 2) {
+			m.add(0, 7.85f, 7.9f, 16, 8.15f, 8.1f, thread);
+			// (45 degrees around x is not possible for this plane, so the diagonals are steps of the rings)
+			float r = i ? 6 : 3;
+			m.add(8 - r, 8 - r, 7.9f, 8 + r, 8.3f - r, 8.1f, thread);
+			m.add(8 - r, 7.7f + r, 7.9f, 8 + r, 8 + r, 8.1f, thread);
+			m.add(8 - r, 8 - r, 7.9f, 8.3f - r, 8 + r, 8.1f, thread);
+			m.add(7.7f + r, 8 - r, 7.9f, 8 + r, 8 + r, 8.1f, thread);
+		}
+		(*m.boxes)[first + 5].lo = [7.85f, 0.0f, 7.9f];
+		(*m.boxes)[first + 5].hi = [8.15f, 16.0f, 8.1f];
+		foreach (k; first .. m.count) {
+			(*m.boxes)[k].turnSin = plane ? 0.70711f : -0.70711f;
+			(*m.boxes)[k].turnCos = 0.70711f;
+		}
+	}
+}
+
+private void plantModel(ref Builder m, ubyte block) {
+	enum float[3] green = [0.22f, 0.50f, 0.14f], light = [0.34f, 0.66f, 0.22f], stem = [0.20f, 0.46f, 0.13f], twig = [0.42f, 0.28f, 0.12f], pale = [0.86f, 0.82f, 0.72f];
+	switch (block) {
+		case Block.cactus: {
+			enum float[3] body_ = [0.13f, 0.42f, 0.14f], rib = [0.22f, 0.54f, 0.20f], spine = [0.82f, 0.80f, 0.62f];
+			m.add(1.5f, 0, 1.5f, 14.5f, 16, 14.5f, body_);
+			foreach (i; 0 .. 3) {
+				float a = 2.6f + i * 4.4f;
+				m.add(a, 0, 1, a + 2, 16, 15, rib);
+				m.add(1, 0, a, 15, 16, a + 2, rib);
+			}
+			foreach (i; 0 .. 4) {
+				float a = (i & 1) ? 10.6f : 5.9f, y = 2.5f + i * 3.7f;
+				m.add(a, y, 0.6f, a + 0.7f, y + 0.8f, 15.4f, spine);
+				m.add(0.6f, y + 1.6f, a, 15.4f, y + 2.4f, a + 0.7f, spine);
+			}
+			break;
+		}
+		case Block.tallGrass:
+			blade(m, 1, 3, 1.6f, 11, 0.2588f, 0.9659f, 0, 1, green);
+			blade(m, -2, 2, 1.4f, 13, 0.1736f, 0.9848f, 0.8660f, 0.5f, light);
+			blade(m, 2, 3, 1.6f, 9, 0.3420f, 0.9397f, 0.8660f, -0.5f, green);
+			blade(m, 0, 2, 1.4f, 12, 0.2079f, 0.9781f, -0.8660f, -0.5f, light);
+			blade(m, -1, 4, 1.6f, 8, 0.3420f, 0.9397f, -0.8660f, 0.5f, green);
+			break;
+		case Block.wheatSown, Block.wheatLow, Block.wheatHigh, Block.wheatRipe: {
+			int age = block - Block.wheatSown;
+			float height = 3 + age * 3.6f;
+			float[3] color = [blockColors[block][0], blockColors[block][1], blockColors[block][2]];
+			foreach (i; 0 .. 9) {
+				float x = 1.8f + (i % 3) * 5 + (i / 3) * 0.7f, z = 2.2f + (i / 3) * 5 + (i % 3) * 0.6f, h = height - (i * 5 % 4) * 0.6f;
+				m.add(x, -1, z, x + 0.8f, h, z + 0.8f, age == 3 ? cast(float[3]) [0.70f, 0.58f, 0.20f] : color);
+				if (age >= 2 && m.count < maxModelBoxes - 1) m.add(x - 0.5f, h - 3.4f, z - 0.5f, x + 1.3f, h + 0.6f, z + 1.3f, color);
+			}
+			break;
+		}
+		case Block.oakSapling, Block.birchSapling, Block.spruceSapling: {
+			float[3] leaf = [blockColors[block][0], blockColors[block][1], blockColors[block][2]];
+			bool spruce = block == Block.spruceSapling;
+			m.add(7.3f, 0, 7.3f, 8.7f, 8, 8.7f, block == Block.birchSapling ? cast(float[3]) [0.78f, 0.76f, 0.70f] : twig);
+			if (spruce) {
+				m.add(4, 3, 4, 12, 5, 12, leaf);
+				m.add(5, 6, 5, 11, 8, 11, leaf);
+				m.add(6.4f, 9, 6.4f, 9.6f, 12, 9.6f, leaf);
+				m.add(7.3f, 8, 7.3f, 8.7f, 13.5f, 8.7f, leaf);
+			} else {
+				m.add(5, 6, 5, 11, 11, 11, leaf);
+				m.add(3.6f, 7, 6, 12.4f, 10, 10, leaf);
+				m.add(6, 7, 3.6f, 10, 10, 12.4f, leaf);
+				m.add(6.2f, 11, 6.2f, 9.8f, 12.6f, 9.8f, leaf);
+			}
+			break;
+		}
+		case Block.lilyPad: {
+			// a round leaf with a notch, a bit lower because the water does not fill its block
+			enum float[3] leaf = [0.12f, 0.42f, 0.12f], vein = [0.20f, 0.52f, 0.18f];
+			m.add(3, -1.6f, 1, 13, -1, 6.6f, leaf);
+			m.add(1, -1.6f, 3, 7.4f, -1, 13, leaf);
+			m.add(8.8f, -1.6f, 3, 15, -1, 13, leaf);
+			m.add(3, -1.6f, 9, 7.4f, -1, 15, leaf);
+			m.add(8.8f, -1.6f, 9, 13, -1, 15, leaf);
+			m.add(2, -1, 7.6f, 14, -0.9f, 8.2f, vein);
+			break;
+		}
+		case Block.deadBush:
+			blade(m, 0, 0, 1, 12, 0.3420f, 0.9397f, 0, 1, twig);
+			blade(m, 0, 0, 1, 10, 0.5f, 0.8660f, 0.9397f, 0.3420f, twig);
+			blade(m, 0, 0, 1, 11, 0.4226f, 0.9063f, 0.6428f, -0.7660f, twig);
+			blade(m, 0, 0, 1, 9, 0.5736f, 0.8192f, -0.8660f, -0.5f, twig);
+			blade(m, 0, 0, 1, 11, 0.5f, 0.8660f, -0.7660f, 0.6428f, twig);
+			break;
+		case Block.redMushroom, Block.brownMushroom: {
+			bool red = block == Block.redMushroom;
+			float[3] cap = red ? cast(float[3]) [0.75f, 0.10f, 0.08f] : cast(float[3]) [0.52f, 0.37f, 0.25f];
+			m.add(7, 0, 7, 9, 5, 9, pale);
+			if (red) {
+				m.add(5, 5, 5, 11, 8, 11, cap);
+				m.add(6, 8, 6, 10, 9, 10, cap);
+				m.add(5.6f, 6.2f, 4.9f, 6.8f, 7.3f, 11.1f, pale);
+				m.add(4.9f, 5.8f, 8.4f, 11.1f, 6.9f, 9.6f, pale);
+				m.add(8, 9, 7, 9, 9.15f, 8, pale);
+			} else {
+				m.add(4.5f, 5, 4.5f, 11.5f, 6.6f, 11.5f, cap);
+				m.add(6, 6.6f, 6, 10, 7.4f, 10, cap);
+			}
+			break;
+		}
+		default: {
+			// flowers: petals around the middle
+			float[3] petal = [blockColors[block][0], blockColors[block][1], blockColors[block][2]];
+			enum float[3] heart = [0.95f, 0.75f, 0.15f], dark = [0.10f, 0.06f, 0.05f];
+			m.add(7.6f, 0, 7.6f, 8.4f, 7, 8.4f, stem);
+			blade(m, 0, 0.6f, 1.6f, 4.5f, 0.5f, 0.8660f, 0.5f, 0.8660f, green);
+			blade(m, 0, 0.6f, 1.6f, 3.5f, 0.5f, 0.8660f, -0.5f, -0.8660f, green);
+			m.add(6, 7, 7, 10, 8.6f, 9, petal);
+			m.add(7, 7, 6, 9, 8.6f, 10, petal);
+			m.add(7.2f, 8.6f, 7.2f, 8.8f, 9.2f, 8.8f, block == Block.poppy ? dark : heart);
+			break;
+		}
+	}
+}
+
 // fills boxes and returns how many are used
 int blockModel(ubyte block, uint connections, ref ModelBox[maxModelBoxes] boxes) {
 	auto m = Builder(&boxes, 0);
@@ -328,6 +682,26 @@ int blockModel(ubyte block, uint connections, ref ModelBox[maxModelBoxes] boxes)
 	else if (isRail(block)) railModel(m, block);
 	else if (block == Block.craftingTable) craftingTableModel(m);
 	else if (block == Block.furnace) furnaceModel(m);
+	else if (block == Block.glass) glassModel(m, connections);
+	else if (block == Block.pumpkin || block == Block.jackOLantern) pumpkinModel(m, block == Block.jackOLantern);
+	else if (block == Block.treasureChest) chestModel(m);
+	else if (block == Block.lantern) lanternModel(m);
+	else if (block == Block.fence) fenceModel(m, connections);
+	else if (isLadder(block)) ladderModel(m, sideOf(block));
+	else if (isBed(block)) bedModel(m, block);
+	else if (block == Block.campfire) campfireModel(m);
+	else if (block == Block.cobweb) cobwebModel(m);
+	else if (block == Block.farmland) {
+		enum float[3] earth = [0.30f, 0.19f, 0.10f], ridge = [0.38f, 0.25f, 0.14f];
+		m.add(0, 0, 0, 16, 14, 16, earth);
+		foreach (i; 0 .. 4) m.add(0, 14, i * 4 + 0.6f, 16, 15, i * 4 + 3.4f, ridge);
+	}
+	else if (isPlant(block)) plantModel(m, block);
+	else if (isSlab(block) || isStairs(block)) {
+		float[3][2] lo, hi;
+		float[3] color = [blockColors[block][0], blockColors[block][1], blockColors[block][2]];
+		foreach (i; 0 .. collisionBoxes(block, lo, hi)) m.add(lo[i][0] * 16, lo[i][1] * 16, lo[i][2] * 16, hi[i][0] * 16, hi[i][1] * 16, hi[i][2] * 16, color);
+	}
 	else switch (block) {
 		case Block.torch: {
 			m.add(7, 0, 7, 9, 9, 9, wood);

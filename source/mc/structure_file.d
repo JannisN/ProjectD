@@ -5,16 +5,17 @@ module mc.structure_file;
 import functions;
 import utils;
 import mc.world;
+import mc.terrain : Biome;
 
 enum int maxPieceSize = 32; // x and z
 enum int maxPieceHeight = 40;
-enum int maxPieces = 16;
+enum int maxPieces = 24;
 enum int maxPools = 8;
 enum int maxPoolEntries = 16;
 enum int maxConnectorKinds = 16;
 enum int maxPieceConnectors = 8;
 enum int maxMix = 6;
-enum int maxParts = 48; // pieces in one generated structure
+enum int maxParts = 96; // pieces in one generated structure
 enum ubyte keepTerrain = 255;
 
 // what a character of a layer stands for
@@ -79,9 +80,13 @@ struct Structure {
 	int radius; // how far pieces can be from the start
 	int pieceLimit = maxParts;
 	int depthLimit = 8;
+	int shore = 0; // there has to be water this many blocks from the middle, 0: does not matter
+	int tries = 1; // how many places are tried in a cell
 	int slope = 3; // how much the ground may differ from the start
 	int underground; // blocks between the surface and the floor of the start, 0: on the surface
 	bool stitched; // has connectors
+	uint biomes; // one bit for each Biome in which it can start, 0: all with dry land
+	int floats = -1; // on water: index of the layer at the surface of the sea, -1: stands on the ground
 	int pieceCount;
 	Piece[maxPieces] pieces; // the first one is the start
 	int poolCount;
@@ -99,6 +104,16 @@ private bool blockByName(const(char)[] name, ref ubyte block) {
 				block = __traits(getMember, Block, member);
 				return true;
 			}
+		}
+	}
+	return false;
+}
+
+private bool biomeByName(const(char)[] name, ref uint bit) {
+	static foreach (member; __traits(allMembers, Biome)) {
+		if (name == member) {
+			bit = 1u << __traits(getMember, Biome, member);
+			return true;
 		}
 	}
 	return false;
@@ -320,6 +335,12 @@ bool parseStructure(string name, const(char)[] text, ref Structure s, ref const(
 				pool.entries[pool.count++] = entry;
 			}
 			if (pool.count == 0) return fail("empty pool");
+		} else if (first == "biomes") {
+			while (rest.length > 0) {
+				uint bit;
+				if (!biomeByName(word(rest), bit)) return fail("unknown biome");
+				s.biomes |= bit;
+			}
 		} else if (first == "foundation") {
 			if (!blockByName(rest, s.foundation)) return fail("unknown block name");
 		} else {
@@ -333,7 +354,10 @@ bool parseStructure(string name, const(char)[] text, ref Structure s, ref const(
 			else if (first == "pieces") s.pieceLimit = value;
 			else if (first == "depth") s.depthLimit = value;
 			else if (first == "slope") s.slope = value;
+			else if (first == "shore") s.shore = value;
+			else if (first == "tries") s.tries = value;
 			else if (first == "underground") s.underground = value;
+			else if (first == "floats") s.floats = value;
 			else return fail("unknown setting");
 		}
 	}
@@ -343,6 +367,7 @@ bool parseStructure(string name, const(char)[] text, ref Structure s, ref const(
 	if (s.pieceCount == 0) return fail("no layers");
 	foreach (i; 0 .. s.pieceCount) {
 		Piece* p = &s.pieces[i];
+		if (s.floats >= p.height) return fail("floats has to be one of the layers of every piece");
 		if (s.ground >= p.height) return fail("ground has to be one of the layers of every piece");
 		if (p.repeatUp > 0 && (i != 0 || s.underground == 0 || p.repeatUp > p.height)) {
 			return fail("repeat_up is only for the first piece of an underground structure");
@@ -374,6 +399,7 @@ bool parseStructure(string name, const(char)[] text, ref Structure s, ref const(
 			if (entry.piece < 0) return fail("a pool uses a piece that does not exist");
 		}
 	}
+	if (s.floats >= 0 && (s.stitched || s.underground > 0)) return fail("what floats has one piece");
 	if (s.chance > 100) return fail("chance is a percentage");
 	if (s.salt == 0) {
 		foreach (c; name) s.salt = s.salt * 31 + c;

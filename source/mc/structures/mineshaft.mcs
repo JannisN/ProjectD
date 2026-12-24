@@ -1,0 +1,680 @@
+# an old mine: tunnels with rails and wooden supports far below the ground, entered over a ladder
+# Where the walls are '_' the tunnels run through the bare rock. See README.md in this folder.
+mcstructure 1
+spacing 176
+chance 55
+radius 80
+pieces 90
+depth 16
+underground 17
+slope 4
+salt 2468
+foundation cobblestone
+
+block P planks:4 cobblestone:2 stone:2 dirt:1
+block C cobblestone:3 stone:3 dirt:1
+block W wood
+block a planks
+block b cobblestone
+block n ladderNorth
+block L lantern
+block $ treasureChest
+block t craftingTable
+block c railNorthSouth:6 air:1
+block f fence
+block i torch:1 air:3
+block d lamp
+block e railEastWest:6 air:1
+block g torch
+block j cobblestoneStairsNorth
+block s stone:5 cobblestone:2 gravel:1
+block k ironOre:2 coalOre:2 goldOre:1
+block l goldOre:1 diamondOre:1 stone:2
+block m treasureChest:1 hay:1 tnt:1
+block B bookshelf:1 planks:2 air:2
+block H hay
+block F furnace
+block o stone:5 glowstone:2 diamondOre:1
+block p stone:6 obsidian:2
+block O obsidian
+block q stone:1 glowstone:1 air:3
+block * glowstone
+block r lava
+block u stoneBricks
+block v goldBlock
+connector > tunnels air cobblestone
+above ^ air cobblestone
+pool tunnels tunnel=9 crossing=4 bend=3 slope=3 hall=2 store=2 crystals=1 lava_room=1
+
+piece entrance
+repeat_up 1
+layer
+PPPPPPPPP
+PPPPPPPPP
+PPPPPPPPP
+PPPPPPPPP
+PPPPPPPPP
+PPPPPPPPP
+PPPPPPPPP
+PPPPPPPPP
+PPPPPPPPP
+layer
+CCCC>CCCC
+CW.....WC
+C...W.L.C
+C...n...C
+>.......>
+C.......C
+C.$...t.C
+CW.....WC
+CCCC>CCCC
+layer
+CCCC^CCCC
+CW.....WC
+C...W...C
+C...n...C
+^.......^
+C.......C
+C.......C
+CW.....WC
+CCCC^CCCC
+layer
+CCCCCCCCC
+CW.....WC
+C...W...C
+C...n...C
+C.......C
+C.......C
+C.......C
+CW.....WC
+CCCCCCCCC
+layer
+CCCCCCCCC
+CaaaaaaaC
+CabbbbbaC
+Cab.n.baC
+Cab...baC
+Cab...baC
+CabbbbbaC
+CaaaaaaaC
+CCCCCCCCC
+layer 2
+_________
+_________
+__bbbbb__
+__b.n.b__
+__b...b__
+__b...b__
+__bbbbb__
+_________
+_________
+
+piece tunnel
+layer
+_PPP_
+_PPP_
+_PPP_
+_PPP_
+_PPP_
+_PPP_
+_PPP_
+_PPP_
+_PPP_
+layer
+_.>._
+_.c._
+_fcf_
+_.c._
+_.ci_
+_.c._
+_fcf_
+_.c._
+_.>._
+layer
+_.^._
+_..._
+_f.f_
+_..._
+_..._
+_..._
+_f.f_
+_..._
+_.^._
+layer
+_..._
+_..._
+_aaa_
+_..._
+_..._
+_..._
+_aaa_
+_..._
+_..._
+
+piece crossing
+limit 14
+layer
+_PPPPP_
+PPPPPPP
+PPPPPPP
+PPPPPPP
+PPPPPPP
+PPPPPPP
+_PPPPP_
+layer
+__.>.__
+_W...W_
+.......
+>.....>
+.......
+_W...W_
+__.>.__
+layer
+__.^.__
+_W...W_
+.......
+^.....^
+.......
+_W...W_
+__.^.__
+layer
+__...__
+_W...W_
+.......
+.......
+.......
+_W...W_
+__...__
+layer
+_______
+_aaaaa_
+_aaaaa_
+_aadaa_
+_aaaaa_
+_aaaaa_
+_______
+
+piece bend
+layer
+__PPPPP
+__PPPPP
+__PPPPP
+__PPPPP
+__PPPPP
+_______
+_______
+layer
+__.>.__
+__fcf__
+__.c...
+__..ee>
+__g....
+_______
+_______
+layer
+__.^.__
+__f.f__
+__.....
+__....^
+__.....
+_______
+_______
+layer
+__...__
+__aaa__
+__.....
+__.....
+__.....
+_______
+_______
+
+piece slope
+limit 9
+layer
+_____
+_____
+_____
+_____
+_____
+_PPP_
+_PPP_
+_PPP_
+_PPP_
+layer
+_____
+_____
+_____
+_____
+_PPP_
+_jjj_
+_..._
+_g.._
+_.>._
+layer
+_____
+_____
+_____
+_PPP_
+_jjj_
+_..._
+_..._
+_..._
+_.^._
+layer
+_____
+_____
+_PPP_
+_jjj_
+_..._
+_..._
+_..._
+_..._
+_..._
+layer
+_PPP_
+_PPP_
+_jjj_
+_..._
+_..._
+_..._
+_____
+_____
+_____
+layer
+_.>._
+_..._
+_..._
+_..._
+_..._
+_____
+_____
+_____
+_____
+layer
+_.^._
+_..._
+_..._
+_..._
+_____
+_____
+_____
+_____
+_____
+layer
+_..._
+_..._
+_..._
+_____
+_____
+_____
+_____
+_____
+_____
+
+piece hall
+limit 3
+min_depth 2
+layer
+_______b_______
+_sssssssssssss_
+_sssssssssssss_
+_sssssssssssss_
+_sssssssssssss_
+_sssssssssssss_
+_sssssssssssss_
+bsssssssssssssb
+_sssssssssssss_
+_sssssssssssss_
+_sssssssssssss_
+_sssssssssssss_
+_sssssssssssss_
+_sssssssssssss_
+_______b_______
+layer
+_______>_______
+_____....._____
+___.........___
+__kk.........__
+__..W.....W..__
+_...L........._
+_............._
+>......$......>
+_............._
+_.........L..._
+__..W.....W..__
+__.........ll__
+___........ll__
+_____....._____
+_______>_______
+layer
+_______^_______
+_____....._____
+___.........___
+__kk.........__
+__..W.....W..__
+_............._
+_............._
+^.............^
+_............._
+_............._
+__..W.....W..__
+__...........__
+___.........___
+_____....._____
+_______^_______
+layer 2
+_______________
+_____....._____
+___.........___
+__...........__
+__..W.....W..__
+_............._
+_............._
+_............._
+_............._
+_............._
+__..W.....W..__
+__...........__
+___.........___
+_____....._____
+_______________
+layer
+_______________
+______...______
+____.......____
+___.........___
+__..W.....W..__
+__...........__
+_............._
+_............._
+_............._
+__...........__
+__..W.....W..__
+___.........___
+____.......____
+______...______
+_______________
+layer
+_______________
+_______________
+_____....._____
+____.......____
+___aaaaaaaaa___
+__..a.....a..__
+__..a.....a..__
+__..a.....a..__
+__..a.....a..__
+__..a.....a..__
+___aaaaaaaaa___
+____.......____
+_____....._____
+_______________
+_______________
+layer
+_______________
+_______________
+_______________
+_____....._____
+____.......____
+___.........___
+___.........___
+___.........___
+___.........___
+___.........___
+____.......____
+_____....._____
+_______________
+_______________
+_______________
+layer
+_______________
+_______________
+_______________
+_______________
+_______________
+______...______
+_____....._____
+_____....._____
+_____....._____
+______...______
+_______________
+_______________
+_______________
+_______________
+_______________
+layer
+_______________
+_______________
+_______________
+_______________
+_______________
+_______________
+_______________
+_______________
+_______________
+_______________
+_______________
+_______________
+_______________
+_______________
+_______________
+
+piece store
+limit 5
+min_depth 1
+layer
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+aaaaaaa
+layer
+CCCCCCC
+C$BBBmC
+C.....C
+CH...tC
+C....LC
+CF....C
+CCC>CCC
+layer
+CCCCCCC
+C.BBB.C
+C.....C
+C.....C
+C.....C
+C.....C
+CCC^CCC
+layer
+CCCCCCC
+C.....C
+C.....C
+C.....C
+C.....C
+C.....C
+CCCCCCC
+layer
+CCCCCCC
+CCCCCCC
+CCCCCCC
+CCCCCCC
+CCCCCCC
+CCCCCCC
+CCCCCCC
+
+piece crystals
+limit 2
+min_depth 3
+layer
+___________
+_ppppppppp_
+_ppppppppp_
+_ppppppppp_
+_pppOOOppp_
+_pppOOOppp_
+_pppOOOppp_
+_ppppppppp_
+_ppppppppp_
+_ppppppppp_
+_____b_____
+layer
+___________
+_oo.....oo_
+_o.......o_
+_........._
+_...qqq..._
+_...q*q..._
+_...qqq..._
+_........._
+_o.......o_
+_oo.....oo_
+_____>_____
+layer
+___________
+_oo.....oo_
+_o.......o_
+_........._
+_........._
+_....*...._
+_........._
+_........._
+_o.......o_
+_oo.....oo_
+_____^_____
+layer
+___________
+__o.....o__
+_o.......o_
+_........._
+_........._
+_....*...._
+_........._
+_........._
+_o.......o_
+__o.....o__
+___________
+layer
+___________
+__oo...oo__
+_oo.....oo_
+_o.......o_
+_........._
+_........._
+_........._
+_o.......o_
+_oo.....oo_
+__oo...oo__
+___________
+layer
+___________
+__ooooooo__
+_oo.....oo_
+_o.......o_
+_o.......o_
+_o.......o_
+_o.......o_
+_o.......o_
+_oo.....oo_
+__ooooooo__
+___________
+layer
+___________
+____ooo____
+__ooooooo__
+__oo...oo__
+_oo.....oo_
+_oo.....oo_
+_oo.....oo_
+__oo...oo__
+__ooooooo__
+____ooo____
+___________
+layer
+___________
+___________
+____ooo____
+___ooooo___
+__ooooooo__
+__ooo.ooo__
+__ooooooo__
+___ooooo___
+____ooo____
+___________
+___________
+
+piece lava_room
+limit 2
+min_depth 3
+layer
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+bbbbbbbbbbb
+layer
+CCCCCuCCCCC
+CrrrrurrrrC
+CrrrrurrrrC
+CrrrrurrrrC
+CrrruuurrrC
+CrrruuurrrC
+CrrruuurrrC
+CrrrrurrrrC
+CrrrrurrrrC
+CrrrrurrrrC
+CCCCCuCCCCC
+layer
+CCCCC>CCCCC
+C.........C
+C.........C
+C.........C
+C...$.....C
+C.........C
+C.....v...C
+C.........C
+C.........C
+C.........C
+CCCCC>CCCCC
+layer
+CCCCC^CCCCC
+C.........C
+C.........C
+C.........C
+C.........C
+C.........C
+C.........C
+C.........C
+C.........C
+C.........C
+CCCCC^CCCCC
+layer 2
+CCCCCCCCCCC
+C.........C
+C.........C
+C.........C
+C.........C
+C.........C
+C.........C
+C.........C
+C.........C
+C.........C
+CCCCCCCCCCC
+layer
+CCCCCCCCCCC
+CCCCCCCCCCC
+CCCCCCCCCCC
+CCCCCCCCCCC
+CCCCCCCCCCC
+CCCCCCCCCCC
+CCCCCCCCCCC
+CCCCCCCCCCC
+CCCCCCCCCCC
+CCCCCCCCCCC
+CCCCCCCCCCC

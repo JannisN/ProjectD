@@ -8,6 +8,7 @@ import utils;
 import mc.world;
 import mc.redstone : Change;
 import mc.rails : placeRail;
+import mc.models : hasCollision;
 
 enum int pushLimit = 12; // blocks a piston can move
 enum float blastRadius = 3.6f;
@@ -20,7 +21,8 @@ private void put(ref Vector!Change changes, int x, int y, int z, ubyte block) {
 // is moved along by a piston
 private bool pushable(ubyte b) {
 	if (b == Block.lamp || b == Block.redstoneBlock || b == Block.redstoneLampOff || b == Block.redstoneLampOn || b == Block.tnt || isPiston(b)) return true;
-	return isOpaqueCube(b);
+	if (b == Block.glass || b == Block.pumpkin || b == Block.jackOLantern || isSlab(b) || isStairs(b)) return true;
+	return isOpaqueCube(b) && b != Block.obsidian && b != Block.lava;
 }
 
 // sand and the like can drop into these (what stands there breaks)
@@ -30,7 +32,7 @@ bool givesWay(ubyte b) {
 
 // is in the way of nothing: it is replaced when something is pushed into its place
 private bool breaksWhenPushed(ubyte b) {
-	return b == Block.air || b == Block.water || needsGround(b) || (b >= Block.leverOff && b <= Block.wireOn) || b == Block.inverterOn || b == Block.inverterOff;
+	return b == Block.air || isFluid(b) || needsGround(b) || (b >= Block.leverOff && b <= Block.wireOn) || b == Block.inverterOn || b == Block.inverterOff || b == Block.cobweb;
 }
 
 // extends the retracted piston at (x, y, z), false if something is in the way
@@ -96,7 +98,17 @@ bool edit(ref World world, int x, int y, int z, ubyte block, ref Vector!Change c
 	if (isDoor(block) && !doorUpper(block) && !isDoor(old)) {
 		if (y + 1 >= chunkHeight) return false;
 		ubyte above = world.getBlock(x, y + 1, z);
-		if (above != Block.air && above != Block.water) return false;
+		if (!isReplaceable(above)) return false;
+	}
+	int[3] partner(ubyte bed) {
+		int side = bedPartner(bed);
+		return [x + sideSteps[side][0], y, z + sideSteps[side][1]];
+	}
+	bool newBed = isBed(block) && !isBedHead(block) && !isBed(old);
+	if (newBed) {
+		// the other half needs room and ground too
+		int[3] p = partner(block);
+		if (!isReplaceable(world.getBlock(p[0], p[1], p[2])) || !hasCollision(world.getBlock(p[0], p[1] - 1, p[2]))) return false;
 	}
 	if (isRail(block)) placeRail(world, x, y, z, block, changes);
 	else put(changes, x, y, z, block);
@@ -115,12 +127,21 @@ bool edit(ref World world, int x, int y, int z, ubyte block, ref Vector!Change c
 		int bx = x - directions[f][0], by = y - directions[f][1], bz = z - directions[f][2];
 		if (world.getBlock(bx, by, bz) == pistonBlock(PistonPart.extended, f, isStickyPiston(old))) put(changes, bx, by, bz, Block.air);
 	}
+	if (isBed(old) && !isBed(block)) {
+		int[3] p = partner(old);
+		ubyte other = world.getBlock(p[0], p[1], p[2]);
+		if (isBed(other) && isBedHead(other) != isBedHead(old) && sideOf(other) == sideOf(old)) put(changes, p[0], p[1], p[2], Block.air);
+	}
+	if (newBed) {
+		int[3] p = partner(block);
+		put(changes, p[0], p[1], p[2], cast(ubyte) (Block.bedHeadNorth + sideOf(block)));
+	}
 	// add the other half of a new door
 	if (isDoor(block) && !doorUpper(block) && !isDoor(old)) put(changes, x, y + 1, z, makeDoor(doorFacing(block), doorOpen(block), true));
 	return true;
 }
 
-// Destroys what is around the tnt at (x, y, z). Water and the bottom of the world stay, other tnt is
+// Destroys what is around the tnt at (x, y, z). Water, lava, obsidian and the bottom of the world stay, other tnt is
 // returned in chain: it gets lit instead. Other halves of doors and pistons are handled by edit()
 void explode(ref World world, int x, int y, int z, ref Vector!Change destroyed, ref Vector!Change chain) {
 	int r = cast(int) blastRadius + 1;
@@ -133,7 +154,7 @@ void explode(ref World world, int x, int y, int z, ref Vector!Change destroyed, 
 				float limit = blastRadius - (hash2(bx * 31 + by, bz, 99) % 100) / 120.0f;
 				if (dx * dx + dy * dy + dz * dz > limit * limit) continue;
 				ubyte b = world.getBlock(bx, by, bz);
-				if (b == Block.air || b == Block.water) continue;
+				if (b == Block.air || isFluid(b) || b == Block.obsidian) continue;
 				if (b == Block.tnt) put(chain, bx, by, bz, b);
 				else put(destroyed, bx, by, bz, Block.air);
 			}

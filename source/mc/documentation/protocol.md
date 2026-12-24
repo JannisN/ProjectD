@@ -1,6 +1,6 @@
 # The network protocol
 
-Version **11** (`protocolVersion` in `protocol.d`). Client and server must have the same version.
+Version **13** (`protocolVersion` in `protocol.d`). Client and server must have the same version.
 
 The server decides everything about the world. A client sends what the player *wants* to do, and draws what the server says. The only thing
 that the server takes from the client almost unchecked is the position of its player.
@@ -68,14 +68,14 @@ A connection that has not said hello after 10 seconds is closed. There are at mo
 | 1 | hello | u32 version, string name | first message |
 | 2 | position | f32 x, y, z, yaw, pitch | feet of the player and where they look |
 | 3 | setBlock | i32 x, y, z, u8 block | place or (air) break |
-| 4 | interact | i32 x, y, z | right click on a lever or door |
+| 4 | interact | i32 x, y, z | right click on a lever, door, bed or treasure chest |
 | 5 | chat | string | with `/` in front a command |
 | 6 | viewDistance | u8 | radius in chunks, 2 to 16 |
 | 7 | hitEntity | u32 id | |
 | 8 | interactEntity | u32 id | sit down in a minecart, 0: get out |
 | 9 | steer | f32 forward | $-1..1$, the rider pushes |
 | 10 | selectSlot | u8 slot, u8 item | which slot of the hotbar is in the hand, 0 to 8. The item only counts in the creative mode, where the server does not know the hotbar |
-| 11 | useItem | u8 item, i32 x, y, z | eat, or put a minecart onto a rail |
+| 11 | useItem | u8 item, i32 x, y, z | right click with an item, see below |
 | 12 | startBreak | i32 x, y, z | survival mode: begin to break this block |
 | 13 | moveSlot | u8 from, u8 to, u8 one | 1: only a single piece |
 | 14 | craft | u8 recipe | index into `recipes` in `items.d` |
@@ -83,6 +83,21 @@ A connection that has not said hello after 10 seconds is closed. There are at mo
 | 16 | respawn | | after dying |
 | 17 | shoot | u8 item, u8 aimed, f32 x, y, z | one shot in this direction (length 1). aimed 1: through the sights, scatters less |
 | 18 | reload | | the gun in the hand |
+
+What `useItem` does depends on the item. In the survival mode it has to be the one in the hand.
+
+| item | effect | position |
+|---|---|---|
+| food | is eaten | unused |
+| minecart | is put onto the rail | the rail |
+| bucket | takes the water or lava, or pours it out | that block |
+| bow | shoots an arrow where the last `position` message looked, so the client sends one just before. At most one every 0.7 s | unused |
+| armor | is put on, what was worn goes into the hand | unused |
+| hoe | grass or earth becomes farmland | the ground |
+| seeds | are sown | the farmland |
+| bone | makes wheat or a sapling grow | the plant |
+
+`moveSlot` counts the armor as slot 36, which takes nothing but armor.
 
 ## 4. Messages from the server
 
@@ -99,13 +114,13 @@ A connection that has not said hello after 10 seconds is closed. There are at mo
 | 40 | chatMessage | string | one line |
 | 41 | teleport | f32 x, y, z | the client has to put its player there |
 | 42 | explosion | f32 x, y, z | particles, players are thrown back |
-| 43 | entitySpawn | u32 id, u8 kind, u32 look, f32 x, y, z, yaw | `look`: colors, or `item + 256 count` |
+| 43 | entitySpawn | u32 id, u8 kind, u32 look, f32 x, y, z, yaw | kind: `EntityKind` in `entity.d`, arrows are entities too. `look`: colors, or `item + 256 count` |
 | 44 | entityMove | u32 id, f32 x, y, z, yaw | only those that moved |
 | 45 | entityRemove | u32 id, u8 reason | 0 vanished, 1 died, 2 collected |
 | 46 | mount | u32 id | the minecart in which the player sits, 0: none |
 | 47 | gameMode | u8 | 0 creative, 1 survival |
 | 48 | health | u8 health, food, air | 0 to 20, 0 to 20, 0 to 10. Health 0: dead |
-| 49 | inventory | 36 times u8 item, count, wear | the first 9 are the hotbar |
+| 49 | inventory | 37 times u8 item, count, wear | the first 9 are the hotbar, the last one is the armor |
 | 50 | knock | f32 dx, dy, dz | speed to add to the player |
 | 51 | entityHurt | u32 id | is drawn red for a moment |
 | 52 | shot | u32 player, u8 item, u8 $n$, $n$ times (f32 x, y, z, u8 hit) | where the bullets ended. hit: 0 nothing, 1 block, 2 body, 3 head |
@@ -183,7 +198,7 @@ There are no numbers that connect a request with its answer. TCP keeps the order
 |---|---|
 | position | finite, within $10^6$ blocks (height $10^3$). Ignored while riding or dead. Speed and walls are **not** checked |
 | setBlock, interact | at most 10 blocks from the eyes, $\lVert B+\tfrac12-E\rVert\le10$ with $E$ 1.62 blocks above the feet |
-| setBlock | no states that only the server creates (extended pistons, upper halves of doors, lit tnt, powered rails); torches and rails need ground |
+| setBlock | no states that only the server creates (extended pistons, upper halves of doors, lit tnt, powered rails, heads of beds, wheat that has grown); torches, rails and plants need the right ground |
 | hitEntity | at most 8 blocks, each entity at most every 0.3 s |
 | interactEntity | at most 6 blocks, the cart is empty |
 | survival: placing | the block is the item in the hand, and is used up |
@@ -214,11 +229,11 @@ $\lfloor\Delta y-3.2+1\rfloor$ of 20 health points. A changed client that does n
 
 They use the same types.
 
-**World** (`world.mcw`): `"MCW1"`, u32 seed, then one record of 13 bytes per change: i32 x, y, z, u8 block. The world itself is
+**World** (`world.mcw`): `"MCW2"` (`"MCW1"`: made by the first version of the world generator, which is then used again), u32 seed, then one record of 13 bytes per change: i32 x, y, z, u8 block. The world itself is
 not stored, it follows from the seed. On start the changes are applied in order. The file only grows, and a crash can at most damage the last record.
 
-**State** (`world.mcw.state`): `"MCS1"`, u32 count, per minecart f32 x, y, z, yaw; u32 count, per survival player string name, u8 mode, f32 health,
-food, x, y, z and 36 times u8 item, count, wear. It is written every 15 seconds, when somebody leaves (with the next save) and when the
+**State** (`world.mcw.state`): `"MCS2"`, u32 count, per minecart f32 x, y, z, yaw; u32 count, per survival player string name, u8 mode, f32 health,
+food, x, y, z, 37 times u8 item, count, wear, and the bed: u8 1 if there is one, i32 x, y, z. The older `"MCS1"` has 36 slots and no bed, it can still be read. It is written every 15 seconds, when somebody leaves (with the next save) and when the
 server stops. It is first written under another name and then renamed, so there is always a complete file.
 
 ## 10. Changing the protocol

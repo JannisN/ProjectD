@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Schwarzschild black hole</title>
+<style>
+	html, body { margin: 0; background: #000; height: 100%; overflow: hidden; font: 13px system-ui, sans-serif; color: #ddd; }
+	canvas { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: grab; }
+	#panel { position: fixed; top: 10px; left: 10px; padding: 8px 12px; background: #000a; border-radius: 6px; max-height: calc(100vh - 40px); overflow: auto; }
+	#panel summary { cursor: pointer; }
+	#parameters { display: grid; grid-template-columns: auto 130px 3.5em; gap: 4px 10px; align-items: center; margin: 8px 0; }
+	#parameters input { width: 100%; margin: 0; }
+	#parameters output, #status { font-variant-numeric: tabular-nums; }
+	#status { white-space: pre-line; }
+	#help { color: #999; margin-top: 8px; }
+	#error { position: fixed; inset: auto 0 0 0; padding: 12px; background: #600; white-space: pre-wrap; }
+</style>
+<body>
+<details id="panel" open>
+	<summary>Schwarzschild black hole</summary>
+	<div id="parameters"></div>
+	<div id="status"></div>
+	<div id="help">drag: orbit, right drag: look around<br>wheel / W S: distance, arrows / A D: orbit</div>
+</details>
+<div id="error" hidden></div>
+<script src="main.wasm.js"></script>
+<script>
+	var memory;
+	var exports;
+	var gl;
+	var glCanvas;
+	function showError(e) {
+		const box = document.getElementById("error");
+		box.hidden = false;
+		box.textContent += e + "\n";
+	}
+	window.addEventListener("error", e => showError(e.message));
+	window.addEventListener("unhandledrejection", e => showError(e.reason));
+
+	// keyboard state, see ../wasm/index.html
+	const keyIds = new Map();
+	const keyState = new Uint8Array(256);
+	window.addEventListener("keydown", e => {
+		const id = keyIds.get(e.code);
+		if (id === undefined || e.ctrlKey || e.metaKey || e.altKey) return;
+		keyState[id] = 1;
+		e.preventDefault();
+	});
+	window.addEventListener("keyup", e => {
+		const id = keyIds.get(e.code);
+		if (id !== undefined) keyState[id] = 0;
+	});
+	window.addEventListener("blur", () => keyState.fill(0));
+
+	const glObjects = [null]; // handle 0 = invalid
+	const glHold = o => glObjects.push(o) - 1;
+	// uniform locations are requested every frame, so the handles are reused
+	const uniformHandles = new Map();
+	const decode = (len, ptr) => new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len));
+	function compileShader(type, code) {
+		const shader = gl.createShader(type);
+		gl.shaderSource(shader, code.trim());
+		gl.compileShader(shader);
+		if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+		return shader;
+	}
+	function resizeCanvas() {
+		const width = Math.max(1, Math.round(innerWidth * devicePixelRatio));
+		const height = Math.max(1, Math.round(innerHeight * devicePixelRatio));
+		if (glCanvas.width != width) glCanvas.width = width;
+		if (glCanvas.height != height) glCanvas.height = height;
+	}
+
+	const parameters = []; // id -> { input, output }
+	const formatValue = v => String(+v.toFixed(2));
+	// start values in the url: index.html#distance=5&grid=1
+	const startValues = new URLSearchParams(location.hash.slice(1));
+
+	const importObject = {
+		env: {
+			getMemorySize: () => memory.buffer.byteLength,
+			growMemory: by => {
+				const bytesPerPage = 64 * 1024;
+				memory.grow((by + bytesPerPage) / bytesPerPage);
+				return memory.buffer.byteLength;
+			},
+			logString: (len, ptr) => console.log(decode(len, ptr)),
+			logInt: v => console.log(v),
+			logDouble: v => console.log(v),
+			getTime: () => performance.now(),
+			abort: () => { throw new Error("aborted"); },
+			// eval of webassembly.d: only used for the messages of asserts and range errors,
+			// so just integers (0) and strings (1) as arguments and no return value
+			acquire: (returnType, moduleLen, modulePtr, codeLen, codePtr, argsLen, argsPtr) => {
+				const a = new Uint32Array(memory.buffer, argsPtr, argsLen * 3);
+				const args = [];
+				for (let i = 0; i < argsLen; i++) args.push(a[i * 3] == 1 ? decode(a[i * 3 + 2], a[i * 3 + 1]) : a[i * 3 + 1]);
+				new Function(...args.map((_, i) => "$" + i), decode(codeLen, codePtr))(...args);
+				return 0;
+			},
+			// exceptions are never thrown, the imports are only there for the cleanup code of destructors
+			__cpp_exception: new WebAssembly.Tag({ parameters: ["i32"] }),
+			_Unwind_CallPersonality: () => 0,
+			_d_eh_enter_catch: () => 0,
+			_Unwind_Resume: () => {},
+			memcmp: (a, b, n) => {
+				const x = new Uint8Array(memory.buffer, a, n);
+				const y = new Uint8Array(memory.buffer, b, n);
+				for (let i = 0; i < n; i++) {
+					if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+				}
+				return 0;
+			},
+			sin: Math.sin, cos: Math.cos, asin: Math.asin, exp: Math.exp, log: Math.log, sqrt: Math.sqrt, fabs: Math.abs,
+			startLoop: () => {
+				const tick = () => {
+					resizeCanvas();
+					exports.frame();
+					requestAnimationFrame(tick);
+				};
+				requestAnimationFrame(tick);
+			},
+			registerKey: (id, len, ptr) => { keyIds.set(decode(len, ptr), id); },
+			keyDown: id => keyState[id],
+
+			addParameter: (id, len, ptr, min, max, step, value) => {
+				const name = decode(len, ptr);
+				const label = document.createElement("label");
+				const input = document.createElement("input");
+				const output = document.createElement("output");
+				label.textContent = name;
+				label.htmlFor = input.id = "parameter" + id;
+				input.type = "range";
+				// the values are 32 bit floats, without rounding 0.1 would be 0.10000000149
+				const round = v => +v.toPrecision(6);
+				input.min = round(min);
+				input.max = round(max);
+				input.step = round(step);
+				if (startValues.has(name)) value = Number(startValues.get(name));
+				input.value = round(value);
+				output.textContent = formatValue(input.valueAsNumber);
+				input.addEventListener("input", () => {
+					output.textContent = formatValue(input.valueAsNumber);
+					exports.setParameter(id, input.valueAsNumber);
+				});
+				parameters[id] = { input, output };
+				document.getElementById("parameters").append(label, input, output);
+				if (startValues.has(name)) exports.setParameter(id, input.valueAsNumber);
+			},
+			showParameter: (id, value) => {
+				parameters[id].input.value = value;
+				parameters[id].output.textContent = formatValue(value);
+			},
+			showStatus: (distance, shadow, dilation) => {
+				const text = "r = " + distance.toFixed(2) + " rs\nshadow radius: " + shadow.toFixed(2) + "°\nclock rate: " + dilation.toFixed(4);
+				const status = document.getElementById("status");
+				if (status.textContent != text) status.textContent = text;
+			},
+
+			// the canvas always has the size of the window, the parameters are not used
+			glInit: (width, height) => {
+				glCanvas = document.createElement("canvas");
+				document.body.prepend(glCanvas);
+				gl = glCanvas.getContext("webgl2", { antialias: false, alpha: false, depth: false, powerPreference: "high-performance" });
+				if (!gl) throw new Error("WebGL2 not supported");
+				if (!gl.getExtension("EXT_color_buffer_float")) throw new Error("rendering to float textures not supported");
+				resizeCanvas();
+				glCanvas.addEventListener("contextmenu", e => e.preventDefault());
+				let last = null;
+				glCanvas.addEventListener("pointerdown", e => {
+					if (last) return; // second finger
+					last = { id: e.pointerId, x: e.clientX, y: e.clientY, look: e.button == 2 };
+					glCanvas.setPointerCapture(e.pointerId);
+				});
+				glCanvas.addEventListener("pointermove", e => {
+					if (!last || last.id != e.pointerId) return;
+					// look works in canvas pixels
+					const scale = last.look ? devicePixelRatio : 1;
+					exports.mouseDrag((e.clientX - last.x) * scale, (e.clientY - last.y) * scale, last.look ? 1 : 0);
+					last.x = e.clientX;
+					last.y = e.clientY;
+				});
+				const release = e => { if (last && last.id == e.pointerId) last = null; };
+				glCanvas.addEventListener("pointerup", release);
+				glCanvas.addEventListener("pointercancel", release);
+				glCanvas.addEventListener("wheel", e => {
+					e.preventDefault();
+					exports.mouseWheel(e.deltaY * (e.deltaMode == 1 ? 33 : 1)); // lines or pixels
+				}, { passive: false });
+			},
+			glGetWidth: () => glCanvas.width,
+			glGetHeight: () => glCanvas.height,
+			glViewport: (x, y, w, h) => gl.viewport(x, y, w, h),
+			// 0 = no depth test, 1 = greater or equal
+			glDepthMode: mode => {
+				if (mode == 0) { gl.disable(gl.DEPTH_TEST); return; }
+				gl.enable(gl.DEPTH_TEST);
+				gl.depthFunc(gl.GEQUAL);
+			},
+			// 0 = off, 1 = alpha, 2 = add
+			glBlend: mode => {
+				if (mode == 0) { gl.disable(gl.BLEND); return; }
+				gl.enable(gl.BLEND);
+				if (mode == 1) gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+				else gl.blendFunc(gl.ONE, gl.ONE);
+			},
+			glUniform1i: (loc, v) => gl.uniform1i(glObjects[loc], v),
+			glUniform1f: (loc, v) => gl.uniform1f(glObjects[loc], v),
+			glUniform2f: (loc, x, y) => gl.uniform2f(glObjects[loc], x, y),
+			glUniform3f: (loc, x, y, z) => gl.uniform3f(glObjects[loc], x, y, z),
+			glCreateTexture: () => {
+				const t = gl.createTexture();
+				gl.bindTexture(gl.TEXTURE_2D, t);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+				return glHold(t);
+			},
+			glBindTexture: (unit, h) => {
+				gl.activeTexture(gl.TEXTURE0 + unit);
+				gl.bindTexture(gl.TEXTURE_2D, glObjects[h]);
+			},
+			glTextureAllocFloat: (h, width, height) => {
+				gl.bindTexture(gl.TEXTURE_2D, glObjects[h]);
+				gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, null);
+			},
+			glTextureUpdateFloat: (h, x, y, width, height, len, ptr) => {
+				gl.bindTexture(gl.TEXTURE_2D, glObjects[h]);
+				gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, width, height, gl.RGBA, gl.FLOAT, new Float32Array(memory.buffer, ptr, len));
+			},
+			glTextureAllocHalfFloat: (h, width, height) => {
+				gl.bindTexture(gl.TEXTURE_2D, glObjects[h]);
+				gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+			},
+			glCreateFramebuffer: texture => {
+				const f = gl.createFramebuffer();
+				gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+				gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, glObjects[texture], 0);
+				if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) != gl.FRAMEBUFFER_COMPLETE) throw new Error("framebuffer incomplete");
+				return glHold(f);
+			},
+			glBindFramebuffer: h => gl.bindFramebuffer(gl.FRAMEBUFFER, glObjects[h]),
+			glCreateProgram: (vsLen, vsPtr, fsLen, fsPtr) => {
+				const program = gl.createProgram();
+				gl.attachShader(program, compileShader(gl.VERTEX_SHADER, decode(vsLen, vsPtr)));
+				gl.attachShader(program, compileShader(gl.FRAGMENT_SHADER, decode(fsLen, fsPtr)));
+				gl.linkProgram(program);
+				if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+				return glHold(program);
+			},
+			glUseProgram: h => gl.useProgram(glObjects[h]),
+			glGetUniformLocation: (h, len, ptr) => {
+				const name = decode(len, ptr);
+				const key = h + " " + name;
+				if (!uniformHandles.has(key)) uniformHandles.set(key, glHold(gl.getUniformLocation(glObjects[h], name)));
+				return uniformHandles.get(key);
+			},
+			glDrawTriangles: (first, count) => gl.drawArrays(gl.TRIANGLES, first, count),
+		}
+	};
+	const bytes = Uint8Array.from(atob(wasmBase64), c => c.charCodeAt(0));
+	WebAssembly.instantiate(bytes, importObject).then(result => {
+		exports = result.instance.exports;
+		memory = exports.memory;
+		exports._start();
+	});
+</script>
+</body>
+</html>

@@ -10,7 +10,7 @@ layout(set = 0, binding = TEXTURE_BINDING + 1) uniform sampler2DArray textureNor
 #include "texture_table.glsl"
 
 // the same numbers as in mc/mesh.d
-const uint matGrass = 1u, matDirt = 2u, matWood = 5u;
+const uint matGrass = 1u, matDirt = 2u, matWood = 5u, matPlanks = 8u, matBirchWood = 26u, matBookshelf = 28u;
 const uint materialMask = 0xffu;
 const uint heldFlag = 0x100u; // what the player holds in the hand, moves with the camera (rasterizer)
 
@@ -52,7 +52,8 @@ TextureFace textureFace(vec3 position, vec3 normal) {
 int textureLayer(uint material, TextureFace f) {
 	if (material == matGrass && !f.top) return layerGrassSide;
 	if (material == matGrass && !f.up) return int(matDirt);
-	if (material == matWood && f.top) return layerWoodTop;
+	if ((material == matWood || material == matBirchWood) && f.top) return layerWoodTop;
+	if (material == matBookshelf && f.top) return int(matPlanks); // (both have the same usual color)
 	return int(material);
 }
 

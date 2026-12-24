@@ -20,6 +20,7 @@ import mc.server_commands : runCommand;
 import mc.survival;
 import mc.server_survival;
 import mc.server_state;
+import mc.growth : growAround;
 import mc.vmath : sunDirection;
 import core.stdc.string : memset;
 import core.stdc.stdio : fflush, FILE, fopen, fclose, fread, fwrite;
@@ -45,6 +46,9 @@ struct ServerClient {
 	Survivor survivor; // also has the game mode
 	uint riding; // id of the minecart, 0: none
 	ubyte shownItem; // what the others think is in the hand
+	bool hasBed; // where the player starts again
+	int bedX, bedY, bedZ;
+	double sleptAt = -1000; // on the clock uptime
 }
 
 struct Spot {
@@ -153,6 +157,18 @@ struct Server {
 		return true;
 	}
 
+	// water and lava that touch: the lava becomes obsidian
+	private void cool(int x, int y, int z, ubyte b) {
+		foreach (ref d; directions) {
+			ubyte other = world.getBlock(x + d[0], y + d[1], z + d[2]);
+			if (b == Block.lava && other == Block.water) {
+				changeBlock(x, y, z, Block.obsidian);
+				return;
+			}
+			if (b == Block.water && other == Block.lava) changeBlock(x + d[0], y + d[1], z + d[2], Block.obsidian);
+		}
+	}
+
 	// sand falls by one block per step, torches and rails without ground under them break
 	void settle() {
 		size_t n = unsettledCount;
@@ -160,14 +176,15 @@ struct Server {
 			Spot s = unsettled[i];
 			if (s.y <= 0 || s.y >= chunkHeight) continue;
 			ubyte b = world.getBlock(s.x, s.y, s.z);
+			if (isFluid(b)) cool(s.x, s.y, s.z, b);
 			if (isFalling(b)) {
 				ubyte under = world.getBlock(s.x, s.y - 1, s.z);
 				if (!givesWay(under)) continue;
 				// water closes the gap again
-				ubyte left = under == Block.water ? Block.water : Block.air;
+				ubyte left = isFluid(under) ? under : Block.air;
 				editBlock(s.x, s.y - 1, s.z, b);
 				changeBlock(s.x, s.y, s.z, left);
-			} else if (needsGround(b) && !hasCollision(world.getBlock(s.x, s.y - 1, s.z))) {
+			} else if (needsGround(b) && !carries(world.getBlock(s.x, s.y - 1, s.z), b)) {
 				changeBlock(s.x, s.y, s.z, Block.air);
 				dropBlock(this, b, s.x, s.y, s.z);
 			}
@@ -262,11 +279,11 @@ struct Server {
 		}
 	}
 
-	private void blowUp(int x, int y, int z) {
+	void blowUp(int x, int y, int z, Cause cause = Cause.explosion) {
 		foreach (dz; -1 .. 2) {
 			foreach (dx; -1 .. 2) chunkAt(floorDiv(x, chunkSize) + dx, floorDiv(z, chunkSize) + dz);
 		}
-		changeBlock(x, y, z, Block.air);
+		if (isTnt(world.getBlock(x, y, z))) changeBlock(x, y, z, Block.air);
 		Vector!Change destroyed, chain;
 		explode(world, x, y, z, destroyed, chain);
 		foreach (ch; destroyed) {
@@ -283,7 +300,7 @@ struct Server {
 			if (c is null || !c.joined) continue;
 			float dx = c.x - fx, dy = c.y + 0.9f - fy, dz = c.z - fz;
 			float distance = sqrtf(dx * dx + dy * dy + dz * dz);
-			if (distance < 7) hurt(this, c, (1 - distance / 7) * 26, Cause.explosion);
+			if (distance < 7) hit(this, c, (1 - distance / 7) * 26, cause);
 		}
 		broadcast(MsgType.explosion, (ref Writer w) { w.f32(fx); w.f32(fy); w.f32(fz); });
 	}
@@ -306,7 +323,7 @@ struct Server {
 		broadcast(MsgType.chatMessage, (ref Writer w) { w.str(text); });
 	}
 
-	// ---- persistence: header "MCW1" + seed, then one record (x, y, z, block) per accepted edit ----
+	// ---- persistence: header "MCW2" + seed, then one record (x, y, z, block) per accepted edit ----
 
 	// returns false if the file exists but is not a world file
 	bool openWorld(const(char)[] path) {
@@ -317,9 +334,14 @@ struct Server {
 		FILE* f = fopen(name.ptr, "rb");
 		if (f !is null) {
 			ubyte[8] header;
-			if (fread(header.ptr, 1, 8, f) != 8 || header[0] != 'M' || header[1] != 'C' || header[2] != 'W' || header[3] != '1') {
+			if (fread(header.ptr, 1, 8, f) != 8 || header[0] != 'M' || header[1] != 'C' || header[2] != 'W' || header[3] < '1' || header[3] > '0' + newestGenerator) {
 				fclose(f);
 				return false;
+			}
+			// the file only has the changes, so the ground below them has to stay what it was
+			generatorVersion = header[3] - '0';
+			if (generatorVersion < newestGenerator) {
+				writeln(path, " was made by an older version. Its landscape stays as it was, start with another MC_WORLD to see the new one");
 			}
 			uint fileSeed = header[4] | (header[5] << 8) | (header[6] << 16) | (cast(uint) header[7] << 24);
 			if (fileSeed != seed) {
@@ -344,7 +366,7 @@ struct Server {
 			saveFile = fopen(name.ptr, "wb");
 			if (saveFile !is null) {
 				ubyte[8] header;
-				header[0] = 'M'; header[1] = 'C'; header[2] = 'W'; header[3] = '1';
+				header[0] = 'M'; header[1] = 'C'; header[2] = 'W'; header[3] = cast(ubyte) ('0' + generatorVersion);
 				header[4] = cast(ubyte) seed; header[5] = cast(ubyte) (seed >> 8); header[6] = cast(ubyte) (seed >> 16); header[7] = cast(ubyte) (seed >> 24);
 				fwrite(header.ptr, 1, 8, saveFile);
 				fflush(saveFile);
@@ -532,6 +554,10 @@ struct Server {
 				Vector!Change changes;
 				setDoor(world, x, y, z, !doorOpen(old), changes);
 				apply(changes);
+			} else if (old == Block.treasureChest) {
+				openTreasure(this, c, x, y, z);
+			} else if (isBed(old)) {
+				useBed(this, c, x, y, z);
 			}
 		} else if (type == MsgType.viewDistance) {
 			ubyte d = r.u8();
@@ -557,8 +583,8 @@ struct Server {
 			// water does not flow, but it fills holes that are dug next to it
 			if (b == Block.air && y <= seaLevel && touchesWater(x, y, z)) b = Block.water;
 			// parts that only the server creates
-			bool allowed = !(isPistonOn(b) || isPistonHead(b) || (isDoor(b) && doorUpper(b)) || b == Block.tntPrimed || b == Block.tntFlash || railIsOn(b))
-				&& !(needsGround(b) && !hasCollision(world.getBlock(x, y - 1, z))) && mayEdit(this, c, x, y, z, wanted);
+			bool allowed = !(isPistonOn(b) || isPistonHead(b) || (isDoor(b) && doorUpper(b)) || b == Block.tntPrimed || b == Block.tntFlash || railIsOn(b) || isBedHead(b) || (isCrop(b) && b != Block.wheatSown))
+				&& !(needsGround(b) && !carries(world.getBlock(x, y - 1, z), b)) && !(isLadder(b) && !ladderFits(world, x, y, z, b)) && mayEdit(this, c, x, y, z, wanted);
 			Vector!Change changes;
 			if (allowed && mc.mechanics.edit(world, x, y, z, b, changes)) {
 				foreach (i; 0 .. changes.length) {
@@ -648,6 +674,23 @@ struct Server {
 		return entities.spawn(kind, x, y, z) !is null; // the clients hear of it with the next step
 	}
 
+	bool isNight() {
+		return sunDirection(time, dayLength).y < -0.05f;
+	}
+
+	void setTime(float t) {
+		time = t;
+		broadcast(MsgType.timeUpdate, (ref Writer w) { w.f32(t); });
+	}
+
+	private void growPlants() {
+		Vector!Change grown;
+		foreach (c; clients) {
+			if (c !is null && c.joined) growAround(world, cast(int) floorf(c.x), cast(int) floorf(c.z), seed, &random, grown);
+		}
+		apply(grown);
+	}
+
 	void simulateEntities(float dt) {
 		Position[maxClients] players = void;
 		size_t n = 0;
@@ -655,16 +698,9 @@ struct Server {
 			if (c !is null && c.joined) players[n++] = Position(c.x, c.y, c.z, c.id, c.survivor.plays(), c.riding != 0);
 		}
 		EntityEvents events;
-		entities.update(world, players[0 .. n], sunDirection(time, dayLength).y < -0.05f, dt, events);
+		entities.update(world, players[0 .. n], isNight(), dt, events);
 		tellRemoved(events.removed);
-		foreach (attack; events.attacks) {
-			foreach (c; clients) {
-				if (c is null || !c.joined || c.id != attack.player) continue;
-				hurt(this, c, attack.damage, Cause.zombie);
-				float dx = attack.dx * 6, dz = attack.dz * 6;
-				if (c.riding == 0) c.connection.send(MsgType.knock, (ref Writer w) { w.f32(dx); w.f32(3); w.f32(dz); });
-			}
-		}
+		monstersActed(this, events);
 		carryRiders(this);
 		foreach (ref m; entities.mobs[0 .. entities.count]) {
 			if (m.id >= announced) {
@@ -703,6 +739,7 @@ struct Server {
 		if (simTimer >= 0.1f) {
 			simTimer = 0;
 			simulateRedstone();
+			growPlants();
 		}
 		entityTimer += 1.0f / cast(float) tickRate;
 		if (entityTimer >= 0.05f) {

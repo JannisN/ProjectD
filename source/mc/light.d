@@ -68,7 +68,7 @@ struct LightEngine {
 					ubyte b = blocks[i];
 					if (blocksLight(b)) level = 0;
 					else if (b == Block.water) level = level > 2 ? level - 2 : 0;
-					else if (b == Block.leaves) level = level > 1 ? level - 1 : 0;
+					else if (isLeaves(b)) level = level > 1 ? level - 1 : 0;
 					sky[i] = cast(ubyte) level;
 				}
 			}

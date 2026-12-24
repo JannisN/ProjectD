@@ -44,6 +44,7 @@ struct HudState {
 	bool flying;
 	bool paused; // the mouse is released
 	bool underwater; // the eyes are in water
+	bool inLava;
 	ChatLog* chat;
 	ChatInput* input;
 	double time; // same clock as the times of the chat lines
@@ -53,8 +54,9 @@ struct HudState {
 }
 
 enum int inventoryColumns = 9;
-private int rowsFor(size_t n) {
-	return (cast(int) n + inventoryColumns - 1) / inventoryColumns;
+enum int gridColumns = 12; // of the recipes and of the creative mode
+private int rowsFor(size_t n, int columns) {
+	return (cast(int) n + columns - 1) / columns;
 }
 
 // where the slots are, the same for drawing and for clicking
@@ -64,8 +66,12 @@ struct UiLayout {
 	float barLeft, barTop;
 	// creative mode: all blocks. Survival mode: the recipes, and below them the inventory
 	float gridLeft, gridTop;
-	float inventoryTop;
+	float inventoryLeft, inventoryTop;
+	float armorLeft; // next to the inventory
 	bool survival;
+
+	// at the smallest scale there are 360 font pixels from the top to the bottom
+	static assert(rowsFor(recipes.length, gridColumns) <= 9 && rowsFor(creativeItems.length, gridColumns) <= 12);
 
 	this(uint width, uint height, bool survival) {
 		this.survival = survival;
@@ -77,11 +83,13 @@ struct UiLayout {
 		slot = 22 * p;
 		barLeft = cast(int) ((width - hotbarSlots * slot) * 0.5f);
 		barTop = height - slot - 4 * p;
-		gridLeft = cast(int) ((width - inventoryColumns * slot) * 0.5f);
-		float rows = survival ? rowsFor(recipes.length) + 3 : rowsFor(creativeItems.length);
+		gridLeft = cast(int) ((width - gridColumns * slot) * 0.5f);
+		inventoryLeft = barLeft;
+		armorLeft = barLeft + (inventoryColumns + 0.5f) * slot;
+		float rows = survival ? rowsFor(recipes.length, gridColumns) + 3 : rowsFor(creativeItems.length, gridColumns);
 		float gap = survival ? 26 * p : 0;
 		gridTop = cast(int) ((height - 30 * p - rows * slot - gap) * 0.5f + 6 * p);
-		inventoryTop = gridTop + rowsFor(recipes.length) * slot + gap;
+		inventoryTop = gridTop + rowsFor(recipes.length, gridColumns) * slot + gap;
 	}
 
 	// -1 if there is no slot at (x, y)
@@ -91,26 +99,27 @@ struct UiLayout {
 		return i < hotbarSlots ? i : -1;
 	}
 
-	private int cellAt(float x, float y, float top, int n) const {
-		if (x < gridLeft || y < top) return -1;
-		int column = cast(int) ((x - gridLeft) / slot), row = cast(int) ((y - top) / slot);
-		int i = row * inventoryColumns + column;
-		return column < inventoryColumns && i < n ? i : -1;
+	private int cellAt(float x, float y, float left, float top, int columns, int n) const {
+		if (x < left || y < top) return -1;
+		int column = cast(int) ((x - left) / slot), row = cast(int) ((y - top) / slot);
+		int i = row * columns + column;
+		return column < columns && i < n ? i : -1;
 	}
 
 	// index into creativeItems or -1
 	int itemAt(float x, float y) const {
-		return survival ? -1 : cellAt(x, y, gridTop, creativeItems.length);
+		return survival ? -1 : cellAt(x, y, gridLeft, gridTop, gridColumns, creativeItems.length);
 	}
 	// index into recipes or -1
 	int recipeAt(float x, float y) const {
-		return survival ? cellAt(x, y, gridTop, recipes.length) : -1;
+		return survival ? cellAt(x, y, gridLeft, gridTop, gridColumns, recipes.length) : -1;
 	}
 	// slot of the inventory of the survival mode, the hotbar included, or -1
 	int slotAt(float x, float y) const {
 		int i = hotbarSlotAt(x, y);
 		if (i >= 0 || !survival) return i;
-		i = cellAt(x, y, inventoryTop, inventorySlots - hotbarSlots);
+		if (cellAt(x, y, armorLeft, inventoryTop, 1, 1) == 0) return armorSlot;
+		i = cellAt(x, y, inventoryLeft, inventoryTop, inventoryColumns, inventorySlots - hotbarSlots);
 		return i < 0 ? -1 : i + hotbarSlots;
 	}
 }
@@ -122,6 +131,38 @@ private enum int iconSize = 32;
 private __gshared uint[iconSize * iconSize][Item.end] icons; // 0xAABBGGRR, 0 is transparent
 private __gshared bool[Item.end] iconReady;
 
+// what tells blocks apart whose color alone does not: joints, spines of books, rings. at: 0 .. 16
+private void pattern(ubyte block, int axis, ref const float[3] at, ref float[3] c) {
+	int u = cast(int) (axis == 0 ? at[2] : at[0]), v = cast(int) (axis == 1 ? at[2] : at[1]);
+	void scale(float k) {
+		foreach (ref x; c) x *= k;
+	}
+	bool moss = hash2(u / 3, v / 3, axis + 5) % 10 < 4;
+	if (block == Block.stoneBricks || block == Block.mossyStoneBricks || block == Block.stoneBrickSlab || (isStairs(block) && wholeBlock(block) == Block.stoneBricks)) {
+		if (v % 8 == 0 || (u + (v / 8) * 4) % 8 == 0) scale(0.6f);
+		else if (block == Block.mossyStoneBricks && moss) c = [0.25f, 0.42f, 0.16f];
+	} else if (block == Block.bricks) {
+		if (v % 4 == 0 || (u + (v / 4) * 4) % 8 == 0) c = [0.62f, 0.58f, 0.54f];
+	} else if (block == Block.mossyCobblestone) {
+		if (moss) c = [0.25f, 0.42f, 0.16f];
+	} else if (block == Block.sandstone) {
+		if (axis != 1 && (v == 11 || v == 4)) scale(0.8f);
+	} else if (block == Block.bookshelf && axis != 1) {
+		if (v % 8 != 0) {
+			static immutable float[3][4] books = [[0.55f, 0.12f, 0.10f], [0.14f, 0.30f, 0.50f], [0.18f, 0.40f, 0.16f], [0.60f, 0.45f, 0.14f]];
+			c = books[hash2(u / 2, v / 8, axis) % 4];
+			if (v % 8 == 7) scale(0.3f);
+		}
+	} else if (block == Block.birchWood) {
+		if (axis == 1) c = [0.62f, 0.46f, 0.25f];
+		else if (hash2(u / 4, v, axis) % 7 == 0) c = [0.12f, 0.11f, 0.10f];
+	} else if (block == Block.spruceWood) {
+		if (axis == 1) c = [0.42f, 0.30f, 0.17f];
+	} else if (block == Block.hay) {
+		if (axis != 1 && (u == 3 || u == 12)) c = [0.55f, 0.16f, 0.10f];
+	}
+}
+
 private void makeIcon(ubyte block) {
 	iconReady[block] = true;
 	if (!isBlockItem(block)) {
@@ -131,7 +172,7 @@ private void makeIcon(ubyte block) {
 	ModelBox[maxModelBoxes] boxes;
 	int n;
 	if (hasModel(block)) {
-		uint connections = block == Block.wireOff || block == Block.wireOn ? connectWest | connectEast | connectNorth | connectSouth : 0;
+		uint connections = block == Block.wireOff || block == Block.wireOn ? connectWest | connectEast | connectNorth | connectSouth : block == Block.fence ? connectWest | connectEast : 0;
 		n = blockModel(block, connections, boxes);
 	} else {
 		boxes[0].lo = [0.0f, 0.0f, 0.0f];
@@ -177,10 +218,12 @@ private void makeIcon(ubyte block) {
 				float[3] c = box.color;
 				float[3] at = [o[0] + d[0] * near, o[1] + d[1] * near, o[2] + d[2] * near];
 				// grass grows only on top of the dirt
-				if ((block == Block.coalOre || block == Block.ironOre || block == Block.redstoneOre)
+				if ((block == Block.coalOre || block == Block.ironOre || block == Block.redstoneOre || block == Block.goldOre || block == Block.diamondOre)
 						&& hash2(cast(int) (at[axis == 0 ? 2 : 0] / 3), cast(int) (at[axis == 1 ? 2 : 1] / 3), axis) % 10 < 3) {
-					c = block == Block.coalOre ? cast(float[3]) [0.10f, 0.10f, 0.11f] : block == Block.ironOre ? cast(float[3]) [0.80f, 0.60f, 0.46f] : cast(float[3]) [0.80f, 0.06f, 0.04f];
+					c = block == Block.coalOre ? cast(float[3]) [0.10f, 0.10f, 0.11f] : block == Block.ironOre ? cast(float[3]) [0.80f, 0.60f, 0.46f] : block == Block.goldOre ? cast(float[3]) [0.98f, 0.76f, 0.18f]
+						: block == Block.diamondOre ? cast(float[3]) [0.36f, 0.88f, 0.86f] : cast(float[3]) [0.80f, 0.06f, 0.04f];
 				}
+				pattern(block, axis, at, c);
 				if (block == Block.grass && axis != 1 && at[1] < 12) c = [blockColors[Block.dirt][0], blockColors[Block.dirt][1], blockColors[Block.dirt][2]];
 				// glowing faces are shaded less, so that the shape stays visible
 				float shade = axis == 1 ? 1.0f : (axis == 2 ? 0.75f : 0.55f);
@@ -234,6 +277,7 @@ struct Hud {
 			foreach (ref v; s.marker) vertices[count++] = v;
 		}
 		if (s.underwater) rect(0, 0, w, h, 0.05f, 0.20f, 0.45f, 0.45f);
+		if (s.inLava) rect(0, 0, w, h, 0.95f, 0.30f, 0.02f, 0.75f);
 		if (s.survival && s.hurt > 0) rect(0, 0, w, h, 0.8f, 0, 0, 0.35f * s.hurt);
 
 		// crosshair
@@ -451,11 +495,11 @@ struct Hud {
 
 	// creative mode: everything there is
 	private void drawBlocks(ref AsciiBitfont font, ref const HudState s, ref const UiLayout ui) {
-		float p = ui.p, gh = rowsFor(creativeItems.length) * ui.slot;
-		panel(ui.gridLeft, ui.gridTop, inventoryColumns * ui.slot, gh, p);
+		float p = ui.p, gh = rowsFor(creativeItems.length, gridColumns) * ui.slot;
+		panel(ui.gridLeft, ui.gridTop, gridColumns * ui.slot, gh, p);
 		int hovered = ui.itemAt(s.mouseX, s.mouseY);
 		foreach (i; 0 .. cast(int) creativeItems.length) {
-			float x = ui.gridLeft + (i % inventoryColumns) * ui.slot, y = ui.gridTop + (i / inventoryColumns) * ui.slot;
+			float x = ui.gridLeft + (i % gridColumns) * ui.slot, y = ui.gridTop + (i / gridColumns) * ui.slot;
 			drawSlot(font, x, y, ui.slot, p, false, i == hovered, Stack(creativeItems[i], 1));
 		}
 		centered(font, "blocks", s.width, ui.gridTop - 18 * p, p);
@@ -466,23 +510,25 @@ struct Hud {
 	// survival mode: what can be made and what is there
 	private void drawInventory(ref AsciiBitfont font, ref const HudState s, ref const UiLayout ui) {
 		float p = ui.p;
-		panel(ui.gridLeft, ui.gridTop, inventoryColumns * ui.slot, rowsFor(recipes.length) * ui.slot, p);
+		panel(ui.gridLeft, ui.gridTop, gridColumns * ui.slot, rowsFor(recipes.length, gridColumns) * ui.slot, p);
 		centered(font, "crafting", s.width, ui.gridTop - 16 * p, p);
 		int recipe = ui.recipeAt(s.mouseX, s.mouseY);
 		foreach (i; 0 .. cast(int) recipes.length) {
-			float x = ui.gridLeft + (i % inventoryColumns) * ui.slot, y = ui.gridTop + (i / inventoryColumns) * ui.slot;
+			float x = ui.gridLeft + (i % gridColumns) * ui.slot, y = ui.gridTop + (i / gridColumns) * ui.slot;
 			drawSlot(font, x, y, ui.slot, p, false, i == recipe, Stack(recipes[i].item, recipes[i].count));
 			if (s.recipeState[i] == 0) rect(x + p, y + p, ui.slot - 2 * p, ui.slot - 2 * p, 0.05f, 0.05f, 0.06f, 0.72f);
 			else if (s.recipeState[i] == 1) rect(x + p, y + p, ui.slot - 2 * p, ui.slot - 2 * p, 0.25f, 0.18f, 0.02f, 0.55f);
 		}
-		panel(ui.gridLeft, ui.inventoryTop, inventoryColumns * ui.slot, 3 * ui.slot, p);
+		panel(ui.inventoryLeft, ui.inventoryTop, inventoryColumns * ui.slot, 3 * ui.slot, p);
+		panel(ui.armorLeft, ui.inventoryTop, ui.slot, ui.slot, p);
 		centered(font, "inventory", s.width, ui.inventoryTop - 16 * p, p);
 		int slot = ui.slotAt(s.mouseX, s.mouseY);
 		foreach (i; hotbarSlots .. inventorySlots) {
 			int k = i - hotbarSlots;
-			float x = ui.gridLeft + (k % inventoryColumns) * ui.slot, y = ui.inventoryTop + (k / inventoryColumns) * ui.slot;
+			float x = ui.inventoryLeft + (k % inventoryColumns) * ui.slot, y = ui.inventoryTop + (k / inventoryColumns) * ui.slot;
 			drawSlot(font, x, y, ui.slot, p, false, i == slot, shown(s, s.inventory.slots[i], i));
 		}
+		drawSlot(font, ui.armorLeft, ui.inventoryTop, ui.slot, p, false, slot == armorSlot, shown(s, s.inventory.slots[armorSlot], armorSlot));
 		if (s.carried >= 0 && s.inventory.slots[s.carried].item != 0) {
 			Stack stack = s.inventory.slots[s.carried];
 			if (s.carryOne) stack.count = 1;
@@ -501,6 +547,8 @@ struct Hud {
 			tooltip(font, s, p, itemName(r.item), needs[0 .. n], s.recipeState[recipe] == 0, station, s.recipeState[recipe] != 2);
 		} else if (slot >= 0 && s.inventory.slots[slot].item != 0) {
 			tooltip(font, s, p, itemName(s.inventory.slots[slot].item), null, false);
+		} else if (slot == armorSlot) {
+			tooltip(font, s, p, "armor", null, false);
 		}
 	}
 

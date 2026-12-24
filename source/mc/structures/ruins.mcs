@@ -1,0 +1,132 @@
+# what is left of an old temple
+# format: see README.md in this folder
+mcstructure 1
+spacing 72
+chance 45
+salt 8899
+slope 3
+foundation mossyCobblestone
+
+block a mossyStoneBricks:4 stoneBricks:3 grass:3 mossyCobblestone:2
+block b mossyStoneBricks:4 stoneBricks:3 air:1
+block c mossyStoneBricks:3 stoneBricks:2 air:3
+block d mossyStoneBricks:1 stoneBricks:1 air:4
+block e stoneBricks:2 mossyStoneBricks:1
+block g stoneBrickSlab
+block i stoneBrickSlab:2 air:1
+block j stoneBricks
+block $ treasureChest
+block G grass
+block k tallGrass
+layer
+_______________
+_aaaaaaaaaaaaa_
+_aaaaaaaaaaaaa_
+_aaaaaaaaaaaaa_
+_aaaaaaaaaaaaa_
+_aaaaaaaaaGaaa_
+_aaaGaaaaaaaaa_
+_aaaaaaaaaaaaa_
+_aGaaaaaaaaaGa_
+_aaaaaaaaaaaaa_
+_aaaaGaaaaaaaa_
+_aaaaaaaaaaaaa_
+_______________
+layer
+_______________
+_bbbbbbbbbbbbb_
+_b...........b_
+_b.e..e.e..e.b_
+_b...........b_
+_b....ggg.k..b_
+_b..k.gjg....b_
+_b....ggg....b_
+_bk.........kb_
+_b.e..e.e..e.b_
+_b...k.......b_
+_bbbbb...bbbbb_
+_______________
+layer
+_______________
+_ccccccccccccc_
+_c...........c_
+_c.e....e....c_
+_c...........c_
+_c...........c_
+_c.....$.....c_
+_c...........c_
+_c...........c_
+_c.e..e.e....c_
+_c...........c_
+_ccccc...ccccc_
+_______________
+layer
+_______________
+_ddddddddddddd_
+_d...........d_
+_d......e....d_
+_d...........d_
+_d...........d_
+_d...........d_
+_d...........d_
+_d...........d_
+_d.e..e......d_
+_d...........d_
+_ddddd...ddddd_
+_______________
+layer
+_______________
+_............._
+_............._
+_.......e....._
+_............._
+_............._
+_............._
+_............._
+_............._
+_..e..e......._
+_............._
+_............._
+_______________
+layer
+_______________
+_............._
+_............._
+_.......e....._
+_............._
+_............._
+_............._
+_............._
+_............._
+_.....e......._
+_............._
+_............._
+_______________
+layer
+_______________
+_............._
+_............._
+_.....eee....._
+_............._
+_............._
+_............._
+_............._
+_............._
+_.....e......._
+_............._
+_............._
+_______________
+layer
+_______________
+_............._
+_............._
+_.....iii....._
+_............._
+_............._
+_............._
+_............._
+_............._
+_.....g......._
+_............._
+_............._
+_______________

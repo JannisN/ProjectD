@@ -13,8 +13,11 @@ import mc.models : hasCollision;
 import mc.protocol;
 import mc.survival;
 import mc.server;
+import mc.server_commands : reply;
 import mc.guns;
 import mc.vmath;
+import mc.growth : grow;
+import mc.redstone : Change;
 import core.stdc.math : floorf, sqrtf, sinf, cosf;
 
 void sendMode(ServerClient* c) {
@@ -62,13 +65,29 @@ void dropItem(ref Server server, Stack s, float x, float y, float z) {
 void dropBlock(ref Server server, ubyte block, int x, int y, int z) {
 	foreach (c; server.clients) {
 		if (c is null || !c.joined || !c.survivor.plays()) continue;
-		dropItem(server, dropOf(block, server.random()), x + 0.5f, y + 0.3f, z + 0.5f);
+		dropContents(server, block, x, y, z);
 		return;
 	}
 }
 
+private void dropContents(ref Server server, ubyte block, int x, int y, int z) {
+	foreach (i; 0 .. dropsOf(block, server.random())) dropItem(server, dropOf(block, server.random()), x + 0.5f, y + 0.3f, z + 0.5f);
+}
+
+// a player opens the treasure chest at (x, y, z): it is gone, what was in it lies there
+void openTreasure(ref Server server, ServerClient* c, int x, int y, int z) {
+	if (!c.survivor.plays()) return;
+	server.changeBlock(x, y, z, Block.air);
+	dropContents(server, Block.treasureChest, x, y, z);
+}
+
 void hurt(ref Server server, ServerClient* c, float amount, Cause cause) {
 	if (c.survivor.damage(amount, true)) die(server, c, cause);
+}
+
+// by a monster, an arrow or an explosion: armor helps
+void hit(ref Server server, ServerClient* c, float amount, Cause cause, const(char)[] by = null) {
+	if (c.survivor.hit(amount)) die(server, c, cause, by);
 }
 
 // by: who did it
@@ -133,7 +152,7 @@ bool mayEdit(ref Server server, ServerClient* c, int x, int y, int z, ubyte bloc
 	if (block != Block.air) {
 		// only what is in the hand, and not into another block
 		ubyte item = itemOfBlock(block);
-		return item != 0 && item == s.held() && !isSolid(old);
+		return item != 0 && item == s.held() && isReplaceable(old);
 	}
 	if (!isSolid(old)) return false;
 	float needed = breakTime(old, s.held());
@@ -154,8 +173,8 @@ void edited(ref Server server, ServerClient* c, int x, int y, int z, ubyte old, 
 	}
 	s.breaking = false;
 	s.food -= 0.01f;
-	if (canHarvest(old, s.held())) dropItem(server, dropOf(old, server.random()), x + 0.5f, y + 0.3f, z + 0.5f);
-	if (breakTime(old, 0) > 0) s.inventory.wearOut(s.selected);
+	if (canHarvest(old, s.held())) dropContents(server, old, x, y, z);
+	if (breakTime(old, 0) > 0) s.inventory.wearOut(s.selected, server.random());
 }
 
 // false: the message is not one of these
@@ -240,7 +259,7 @@ bool handleSurvival(ref Server server, ServerClient* c, MsgType type, ref Reader
 		}
 		case MsgType.dropItem: {
 			ubyte slot = r.u8(), all = r.u8();
-			if (!r.ok || !s.plays() || slot >= inventorySlots || s.inventory.slots[slot].item == 0) return true;
+			if (!r.ok || !s.plays() || slot > armorSlot || s.inventory.slots[slot].item == 0) return true;
 			Stack stack = s.inventory.slots[slot];
 			if (!all) stack.count = 1;
 			Mob* m = server.entities.spawnItem(stack, c.x, c.y + 1.3f, c.z);
@@ -257,12 +276,83 @@ bool handleSurvival(ref Server server, ServerClient* c, MsgType type, ref Reader
 		case MsgType.respawn: {
 			if (!s.dead) return true;
 			s.revive();
-			float x, y, z;
-			server.spawnPoint(x, y, z);
-			server.teleport(c, x, y, z);
+			respawnAt(server, c);
 			return true;
 		}
 		default: return false;
+	}
+}
+
+// next to the bed if there still is one
+private void respawnAt(ref Server server, ServerClient* c) {
+	float x, y, z;
+	if (c.hasBed) {
+		server.chunkAt(floorDiv(c.bedX, chunkSize), floorDiv(c.bedZ, chunkSize));
+		if (isBed(server.world.getBlock(c.bedX, c.bedY, c.bedZ))) {
+			// first on the ground around it, then on top of it
+			foreach (radius; 1 .. 3) {
+				foreach (dz; -radius .. radius + 1) {
+					foreach (dx; -radius .. radius + 1) {
+						x = c.bedX + dx + 0.5f;
+						y = c.bedY + 0.01f;
+						z = c.bedZ + dz + 0.5f;
+						if (!hasCollision(server.world.getBlock(c.bedX + dx, c.bedY - 1, c.bedZ + dz)) || playerCollides(server.world, x, y, z)) continue;
+						ubyte there = server.world.getBlock(c.bedX + dx, c.bedY, c.bedZ + dz);
+						if (isFluid(there) || there == Block.campfire) continue;
+						server.teleport(c, x, y, z);
+						return;
+					}
+				}
+			}
+			server.teleport(c, c.bedX + 0.5f, c.bedY + 0.51f, c.bedZ + 0.5f);
+			return;
+		}
+		c.hasBed = false;
+		reply(c, "your bed is gone");
+	}
+	server.spawnPoint(x, y, z);
+	server.teleport(c, x, y, z);
+}
+
+// the bed at (x, y, z) becomes the place to start again. At night the player sleeps: when at least half of all
+// players do, it is morning
+void useBed(ref Server server, ServerClient* c, int x, int y, int z) {
+	if (c.survivor.dead) return;
+	if (!c.hasBed || c.bedX != x || c.bedY != y || c.bedZ != z) {
+		c.hasBed = true;
+		c.bedX = x;
+		c.bedY = y;
+		c.bedZ = z;
+		reply(c, "you start here again from now on");
+	}
+	if (!server.isNight()) {
+		reply(c, "you can only sleep at night");
+		return;
+	}
+	if (c.survivor.plays()) {
+		foreach (ref m; server.entities.mobs[0 .. server.entities.count]) {
+			float dx = m.x - c.x, dy = m.y - c.y, dz = m.z - c.z;
+			if (!isMonster(m.kind) || dx * dx + dz * dz > 8 * 8 || dy > 5 || dy < -5) continue;
+			reply(c, "you cannot sleep, there are monsters nearby");
+			return;
+		}
+	}
+	c.sleptAt = server.uptime;
+	int all, asleep;
+	foreach (o; server.clients) {
+		if (o is null || !o.joined) continue;
+		all++;
+		if (server.uptime - o.sleptAt < 15) asleep++;
+	}
+	if (asleep * 2 < all) {
+		server.announce(c.name[], " wants to sleep");
+		return;
+	}
+	server.announce("good morning");
+	float day = floorf(server.time / dayLength) + 1.02f;
+	server.setTime(day * dayLength);
+	foreach (o; server.clients) {
+		if (o !is null) o.sleptAt = -1000;
 	}
 }
 
@@ -273,7 +363,7 @@ private void hitEntity(ref Server server, ServerClient* c, uint id) {
 	bool survival = c.survivor.mode == GameMode.survival;
 	HitResult result = server.entities.hit(id, c.x, c.y, c.z, survival ? damageOf(c.survivor.held()) : 5);
 	if (result == HitResult.missed) return;
-	if (survival && before.kind != EntityKind.minecart && c.survivor.inventory.wearOut(c.survivor.selected)) c.survivor.inventoryChanged = true;
+	if (survival && before.kind != EntityKind.minecart && c.survivor.inventory.wearOut(c.survivor.selected, server.random())) c.survivor.inventoryChanged = true;
 	if (result == HitResult.hurt) {
 		server.broadcast(MsgType.entityHurt, (ref Writer w) { w.u32(id); });
 		return;
@@ -293,18 +383,75 @@ private void removeKilled(ref Server server, ref const Mob before, bool survival
 	server.tellRemoved(events.removed);
 	if (!survival) return;
 	uint random = server.random();
-	Stack loot;
+	Stack loot, more;
 	switch (before.kind) {
 		case EntityKind.minecart: loot = Stack(Item.minecart, 1); break;
-		case EntityKind.sheep, EntityKind.pig: loot = Stack(Item.rawMeat, cast(ubyte) (1 + random % 2)); break;
-		case EntityKind.chicken: loot = Stack(Item.rawMeat, 1); break;
+		case EntityKind.sheep:
+			more = Stack(Block.woolWhite, cast(ubyte) (1 + (random >> 8) % 2));
+			goto case EntityKind.pig;
+		case EntityKind.pig: loot = Stack(Item.rawMeat, cast(ubyte) (1 + random % 2)); break;
+		case EntityKind.cow:
+			loot = Stack(Item.rawMeat, cast(ubyte) (1 + random % 3));
+			more = Stack(Item.leather, cast(ubyte) (1 + (random >> 8) % 2));
+			break;
+		case EntityKind.chicken:
+			loot = Stack(Item.rawMeat, 1);
+			more = Stack(Item.feather, cast(ubyte) (1 + (random >> 8) % 2));
+			break;
+		case EntityKind.skeleton:
+			loot = Stack(Item.bone, cast(ubyte) (random % 3));
+			more = (random >> 8) % 12 == 0 ? Stack(Item.bow, 1, cast(ubyte) (100 + (random >> 12) % 80)) : Stack(Item.arrow, cast(ubyte) ((random >> 8) % 4));
+			break;
+		case EntityKind.spider: loot = Stack(Item.string_, cast(ubyte) (random % 3)); break;
+		case EntityKind.creeper: loot = Stack(Item.gunpowder, cast(ubyte) (random % 3)); break;
 		case EntityKind.zombie:
-			if (random % 5 == 0) loot = Stack(Item.ironIngot, 1);
+			if (random % 5 == 0) loot = Stack(random % 20 == 0 ? Item.goldIngot : Item.ironIngot, 1);
 			break;
 		default: break;
 	}
 	dropItem(server, loot, before.x, before.y + 0.4f, before.z);
+	dropItem(server, more, before.x, before.y + 0.4f, before.z);
 }
+
+// ---- what the entities did ----
+
+void monstersActed(ref Server server, ref EntityEvents events) {
+	foreach (attack; events.attacks) {
+		foreach (c; server.clients) {
+			if (c is null || !c.joined || c.id != attack.player) continue;
+			ServerClient* shooter = attack.shooter == 0 ? null : clientById(server, attack.shooter);
+			Cause cause = attack.kind == EntityKind.spider ? Cause.spider : attack.kind != EntityKind.arrow ? Cause.zombie : shooter !is null ? Cause.shot : Cause.skeleton;
+			hit(server, c, attack.damage, cause, shooter is null ? null : shooter.name[]);
+			float k = attack.kind == EntityKind.arrow ? 3 : 6;
+			float dx = attack.dx * k, dz = attack.dz * k;
+			if (c.riding == 0) c.connection.send(MsgType.knock, (ref Writer w) { w.f32(dx); w.f32(k * 0.5f); w.f32(dz); });
+		}
+	}
+	foreach (a; events.arrowHits) {
+		Mob* m = server.entities.find(a.mob);
+		if (m is null) continue;
+		Mob before = *m;
+		uint id = m.id;
+		ServerClient* shooter = a.shooter == 0 ? null : clientById(server, a.shooter);
+		HitResult result = server.entities.shoot(id, a.dx, a.dz, a.damage);
+		if (result == HitResult.killed) removeKilled(server, before, shooter !is null && shooter.survivor.mode == GameMode.survival);
+		else if (result == HitResult.hurt) server.broadcast(MsgType.entityHurt, (ref Writer w) { w.u32(id); });
+	}
+	foreach (id; events.hisses) {
+		uint which = id;
+		server.broadcast(MsgType.entityHurt, (ref Writer w) { w.u32(which); });
+	}
+	foreach (p; events.lost) server.entities.spawnItem(Stack(Item.arrow, 1), p.x, p.y, p.z);
+	foreach (p; events.explosions) server.blowUp(cast(int) floorf(p.x), cast(int) floorf(p.y), cast(int) floorf(p.z), Cause.creeper);
+}
+
+private ServerClient* clientById(ref Server server, uint id) {
+	foreach (c; server.clients) {
+		if (c !is null && c.joined && c.id == id) return c;
+	}
+	return null;
+}
+
 
 // ---- guns ----
 
@@ -378,7 +525,7 @@ private ShotHit bullet(ref Server server, ServerClient* c, ref immutable GunType
 	float best = wall.hit ? wall.distance : gunRange;
 	Mob* mob;
 	foreach (ref m; server.entities.mobs[0 .. server.entities.count]) {
-		if (m.kind == EntityKind.item || m.id == c.riding) continue;
+		if (m.kind == EntityKind.item || m.kind == EntityKind.arrow || m.id == c.riding) continue;
 		const EntityType* type = &entityTypes[m.kind];
 		if (meets(eye, d, m.x, m.y, m.z, type.radius, type.height, best)) mob = &m;
 	}
@@ -400,7 +547,7 @@ private ShotHit bullet(ref Server server, ServerClient* c, ref immutable GunType
 	if (mob !is null) {
 		if (!isCreature(mob.kind)) return ShotHit.block; // minecarts are bullet proof
 		Mob before = *mob;
-		bool head = (mob.kind == EntityKind.human || mob.kind == EntityKind.zombie) && end.y > mob.y + headHeight;
+		bool head = (mob.kind == EntityKind.human || mob.kind == EntityKind.zombie || mob.kind == EntityKind.skeleton) && end.y > mob.y + headHeight;
 		HitResult result = server.entities.shoot(mob.id, d.x / flat, d.z / flat, head ? damage * headFactor : damage);
 		if (result == HitResult.killed) removeKilled(server, before, c.survivor.mode == GameMode.survival);
 		else server.broadcast(MsgType.entityHurt, (ref Writer w) { w.u32(before.id); });
@@ -418,12 +565,85 @@ private void useItem(ref Server server, ServerClient* c, ubyte item, int x, int 
 		if (distanceTo(c, x + 0.5f, y + 0.5f, z + 0.5f) > 8 || server.entities.spawnCart(server.world, x, y, z) is null) return;
 		if (survival) s.inventory.take(s.selected, 1);
 		s.inventoryChanged = true;
-	} else if (survival && foodValue(item) > 0 && s.food <= maxFood - 1) {
+	} else if (item == Item.bucket || item == Item.waterBucket || item == Item.lavaBucket) {
+		useBucket(server, c, item, x, y, z);
+	} else if (item == Item.bow) {
+		shootArrow(server, c);
+	} else if (isArmor(item)) {
+		// what was worn before goes into the hand
+		if (survival) s.inventory.move(s.selected, armorSlot, false);
+		s.inventoryChanged = true;
+	} else if (item == Item.hoe || item == Item.seeds || item == Item.bone) {
+		farm(server, c, item, x, y, z);
+	} else if (survival && foodValue(item) > 0 && (s.food <= maxFood - 1 || (healingOf(item) > 0 && s.health < maxHealth))) {
+		s.health = s.health + healingOf(item) > maxHealth ? maxHealth : s.health + healingOf(item);
 		s.food = s.food + foodValue(item) > maxFood ? maxFood : s.food + foodValue(item);
 		s.inventory.take(s.selected, 1);
 		s.inventoryChanged = true;
 		s.statsChanged = true;
 	}
+}
+
+private void shootArrow(ref Server server, ServerClient* c) {
+	Survivor* s = &c.survivor;
+	bool survival = s.mode == GameMode.survival;
+	s.inventoryChanged = true;
+	if (server.uptime + 0.15 < s.nextShot || (survival && s.inventory.countOf(Item.arrow) == 0)) return;
+	if (!(c.pitch >= -1.6f && c.pitch <= 1.6f)) return;
+	float forward = 0.4f * cosf(c.pitch);
+	if (server.entities.spawnArrow(c.x - sinf(c.yaw) * forward, c.y + playerEye - 0.1f, c.z - cosf(c.yaw) * forward, c.yaw, c.pitch, 28, c.id) is null) return;
+	s.nextShot = (s.nextShot > server.uptime ? s.nextShot : server.uptime) + bowInterval;
+	if (!survival) return;
+	s.inventory.remove(Item.arrow, 1);
+	s.inventory.useUp(s.selected);
+}
+
+// a hoe makes farmland, seeds go onto it, bones make plants grow
+private void farm(ref Server server, ServerClient* c, ubyte item, int x, int y, int z) {
+	Survivor* s = &c.survivor;
+	s.inventoryChanged = true;
+	if (y < 1 || y + 1 >= chunkHeight || distanceTo(c, x + 0.5f, y + 0.5f, z + 0.5f) > 8) return;
+	server.chunkAt(floorDiv(x, chunkSize), floorDiv(z, chunkSize));
+	ubyte old = server.world.getBlock(x, y, z), above = server.world.getBlock(x, y + 1, z);
+	bool survival = s.mode == GameMode.survival;
+	if (item == Item.hoe) {
+		if ((old != Block.grass && old != Block.dirt) || !isReplaceable(above) || isFluid(above)) return;
+		if (above != Block.air) server.changeBlock(x, y + 1, z, Block.air);
+		server.changeBlock(x, y, z, Block.farmland);
+		if (survival) s.inventory.useUp(s.selected);
+	} else if (item == Item.seeds) {
+		if (old != Block.farmland || above != Block.air) return;
+		server.changeBlock(x, y + 1, z, Block.wheatSown);
+		if (survival) s.inventory.take(s.selected, 1);
+	} else {
+		Vector!Change changes;
+		if (!grow(server.world, x, y, z, server.seed, server.random(), changes)) return;
+		server.apply(changes);
+		if (survival) s.inventory.take(s.selected, 1);
+	}
+}
+
+// an empty bucket takes the water or lava at (x, y, z), a full one is poured out there
+private void useBucket(ref Server server, ServerClient* c, ubyte item, int x, int y, int z) {
+	Survivor* s = &c.survivor;
+	s.inventoryChanged = true;
+	if (y < 1 || y >= chunkHeight || distanceTo(c, x + 0.5f, y + 0.5f, z + 0.5f) > 8) return;
+	server.chunkAt(floorDiv(x, chunkSize), floorDiv(z, chunkSize));
+	ubyte old = server.world.getBlock(x, y, z), after;
+	if (item == Item.bucket) {
+		if (!isFluid(old)) return;
+		after = old == Block.water ? Item.waterBucket : Item.lavaBucket;
+		// the sea does not get empty
+		if (old == Block.lava || y > seaLevel || !server.touchesWater(x, y, z)) server.changeBlock(x, y, z, Block.air);
+	} else {
+		if (!isReplaceable(old)) return;
+		after = Item.bucket;
+		server.changeBlock(x, y, z, item == Item.waterBucket ? Block.water : Block.lava);
+	}
+	if (s.mode != GameMode.survival) return;
+	s.inventory.take(s.selected, 1);
+	int left = s.inventory.add(Stack(after, 1));
+	if (left > 0) dropItem(server, Stack(after, 1), c.x, c.y + 1, c.z);
 }
 
 // ---- riding ----

@@ -1,7 +1,8 @@
 module mc.server_state;
 
 // Everything besides the blocks that a server remembers: minecarts and the players of the survival mode. It is
-// written into a second file next to the world file: "MCS1", then the carts, then the players.
+// written into a second file next to the world file: "MCS2", then the carts, then the players. (MCS1 did not have the armor
+// and the beds)
 
 import functions;
 import utils;
@@ -21,6 +22,8 @@ struct SavedPlayer {
 	float health = 0, food = 0;
 	float x = 0, y = 0, z = 0;
 	Inventory inventory;
+	bool hasBed;
+	int bedX, bedY, bedZ;
 }
 
 struct ServerState {
@@ -44,6 +47,10 @@ struct ServerState {
 		if (p is null) return false;
 		c.survivor.mode = p.mode;
 		c.survivor.inventory = p.inventory;
+		c.hasBed = p.hasBed;
+		c.bedX = p.bedX;
+		c.bedY = p.bedY;
+		c.bedZ = p.bedZ;
 		if (p.mode != GameMode.survival || p.health <= 0) return false; // starts at the spawn point
 		c.survivor.health = p.health;
 		c.survivor.food = p.food;
@@ -80,6 +87,10 @@ struct ServerState {
 		p.y = c.y + (c.riding != 0 ? 1.2f : 0); // above the cart
 		p.z = c.z;
 		p.inventory = c.survivor.inventory;
+		p.hasBed = c.hasBed;
+		p.bedX = c.bedX;
+		p.bedY = c.bedY;
+		p.bedZ = c.bedZ;
 	}
 
 	void save(ref Server server) {
@@ -92,7 +103,7 @@ struct ServerState {
 		w.u8('M');
 		w.u8('C');
 		w.u8('S');
-		w.u8('1');
+		w.u8('2');
 		w.u32(server.entities.countKind(EntityKind.minecart));
 		foreach (ref m; server.entities.mobs[0 .. server.entities.count]) {
 			if (m.kind != EntityKind.minecart) continue;
@@ -115,6 +126,10 @@ struct ServerState {
 				w.u8(slot.count);
 				w.u8(slot.wear);
 			}
+			w.u8(p.hasBed ? 1 : 0);
+			w.i32(p.bedX);
+			w.i32(p.bedY);
+			w.i32(p.bedZ);
 		}
 		// a complete new file replaces the old one, so that there is always a whole one
 		char[528] temporary = 0;
@@ -161,7 +176,9 @@ struct ServerState {
 			return x > -1e6f && x < 1e6f && y > -100 && y < 1000 && z > -1e6f && z < 1e6f;
 		}
 		Reader r = Reader(data);
-		if (r.u8() != 'M' || r.u8() != 'C' || r.u8() != 'S' || r.u8() != '1') return false;
+		if (r.u8() != 'M' || r.u8() != 'C' || r.u8() != 'S') return false;
+		ubyte fileVersion = r.u8();
+		if (fileVersion != '1' && fileVersion != '2') return false;
 		uint carts = r.u32();
 		foreach (i; 0 .. carts) {
 			float x = r.f32(), y = r.f32(), z = r.f32(), yaw = r.f32();
@@ -181,11 +198,19 @@ struct ServerState {
 			p.x = r.f32();
 			p.y = r.f32();
 			p.z = r.f32();
-			foreach (ref slot; p.inventory.slots) {
+			foreach (ref slot; p.inventory.slots[0 .. fileVersion == '1' ? inventorySlots : $]) {
 				slot.item = r.u8();
 				slot.count = r.u8();
 				slot.wear = r.u8();
 				if (!isItem(slot.item) || slot.count == 0) slot = Stack();
+			}
+			if (!isArmor(p.inventory.slots[armorSlot].item)) p.inventory.slots[armorSlot] = Stack();
+			if (fileVersion != '1') {
+				p.hasBed = r.u8() == 1;
+				p.bedX = r.i32();
+				p.bedY = r.i32();
+				p.bedZ = r.i32();
+				if (!inWorld(p.bedX, p.bedY, p.bedZ)) p.hasBed = false;
 			}
 			if (!r.ok || name.length == 0 || name.length > 64 || mode > GameMode.max || !inWorld(p.x, p.y, p.z)) return false;
 			if (!(p.health >= 0 && p.health <= maxHealth)) p.health = maxHealth;

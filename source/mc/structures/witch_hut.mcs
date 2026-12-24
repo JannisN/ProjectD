@@ -1,0 +1,136 @@
+# a hut on stilts in the swamp
+# format: see README.md in this folder
+mcstructure 1
+spacing 128
+chance 75
+tries 10
+salt 666
+slope 3
+ground 0
+foundation wood
+biomes swamp
+
+block W wood
+block p sprucePlanks
+block a doorSouth
+block b doorSouthUpper
+block g glass
+block c planksStairsSouth
+block d planksStairsNorth
+block f fence
+block n ladderNorth
+block $ treasureChest
+block F furnace
+block t craftingTable
+block e redMushroom
+block i brownMushroom
+block j cobweb
+block L lantern
+layer
+_________
+_W_____W_
+_________
+_________
+_________
+_________
+_________
+_W_____W_
+_________
+_________
+_________
+layer 2
+.........
+.W.....W.
+.........
+.........
+.........
+.........
+.........
+.W.....W.
+.........
+....W....
+....n....
+layer
+_________
+_ppppppp_
+_ppppppp_
+_ppppppp_
+_ppppppp_
+_ppppppp_
+_ppppppp_
+_ppppppp_
+_ppppppp_
+_ppppppp_
+____n____
+layer
+_________
+_WpppppW_
+_p$.tLFp_
+_p.....p_
+_p.....p_
+_pe...ip_
+_p.....p_
+_WppappW_
+_f.....f_
+_fff.fff_
+_________
+layer
+_________
+_WppgppW_
+_p.....p_
+_p.....p_
+_g.....g_
+_p.....p_
+_p.....p_
+_WppbppW_
+_......._
+_......._
+_________
+layer
+_________
+_WpppppW_
+_pj....p_
+_p.....p_
+_p.....p_
+_p.....p_
+_p....jp_
+_WpppppW_
+_......._
+_......._
+_________
+layer
+ccccccccc
+_p.....p_
+_p.....p_
+_p.....p_
+_p.....p_
+_p.....p_
+_p.....p_
+_p.....p_
+ddddddddd
+_......._
+_________
+layer
+_________
+ccccccccc
+_p.....p_
+_p.....p_
+_p.....p_
+_p.....p_
+_p.....p_
+ddddddddd
+_......._
+_......._
+_________
+layer
+_________
+_......._
+ccccccccc
+_p.....p_
+_p.....p_
+_p.....p_
+ddddddddd
+_......._
+_......._
+_......._
+_________

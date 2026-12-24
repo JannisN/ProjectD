@@ -35,6 +35,7 @@ static assert(Vertex.sizeof == 48);
 // the same numbers as in shaders/detail.glsl
 enum Material : uint {
 	plain, grass, dirt, stone, cobble, wood, leaves, sand, planks, snow, cloth, skin, hair, metal, wool, coalOre, ironOre, redstoneOre,
+	goldOre, diamondOre, stoneBricks, mossyStoneBricks, mossyCobble, bricks, sandstone, gravel, birchWood, hay, bookshelf, ice,
 }
 
 Material materialOf(ubyte block) {
@@ -57,7 +58,29 @@ Material materialOf(ubyte block) {
 		case Block.furnace: return Material.stone;
 		case Block.redstoneBlock: return Material.metal;
 		case Block.tnt, Block.tntPrimed, Block.tntFlash: return Material.cloth;
-		default: return Material.plain;
+		case Block.goldOre: return Material.goldOre;
+		case Block.diamondOre: return Material.diamondOre;
+		case Block.stoneBricks: return Material.stoneBricks;
+		case Block.mossyStoneBricks: return Material.mossyStoneBricks;
+		case Block.mossyCobblestone: return Material.mossyCobble;
+		case Block.bricks: return Material.bricks;
+		case Block.sandstone: return Material.sandstone;
+		case Block.gravel: return Material.gravel;
+		case Block.obsidian: return Material.stone;
+		case Block.ice: return Material.ice;
+		case Block.ironBlock, Block.goldBlock, Block.diamondBlock: return Material.metal;
+		case Block.birchWood: return Material.birchWood;
+		case Block.spruceWood: return Material.wood;
+		case Block.birchLeaves, Block.spruceLeaves: return Material.leaves;
+		case Block.birchPlanks, Block.sprucePlanks, Block.treasureChest, Block.fence: return Material.planks;
+		case Block.hay: return Material.hay;
+		case Block.farmland: return Material.dirt;
+		case Block.oakSapling, Block.birchSapling, Block.spruceSapling, Block.lilyPad: return Material.leaves;
+		case Block.bookshelf: return Material.bookshelf;
+		default:
+			if (isWool(block) || isBed(block)) return Material.wool;
+			if (isSlab(block) || isStairs(block)) return materialOf(wholeBlock(block));
+			return Material.plain;
 	}
 }
 
@@ -184,6 +207,19 @@ private void meshWater(ref World world, ref LightEngine light, int lx, int y, in
 	}
 }
 
+// are these four blocks the surface of a lake of lava, of which nothing but the top can be seen
+private bool lavaSquare(ref World world, int x, int y, int z) {
+	foreach (i; 0 .. 4) {
+		int bx = x + (i & 1), bz = z + (i >> 1);
+		if (world.getBlock(bx, y, bz) != Block.lava || isOpaqueCube(world.getBlock(bx, y + 1, bz))) return false;
+		if (y > 0 && !isOpaqueCube(world.getBlock(bx, y - 1, bz))) return false;
+		foreach (ref step; sideSteps) {
+			if (!isOpaqueCube(world.getBlock(bx + step[0], y, bz + step[1]))) return false;
+		}
+	}
+	return true;
+}
+
 // out_ gets the opaque triangles, water the transparent ones, lamps what glows (for the path tracer). Also updates the light
 // of the chunk
 void meshChunk(ref World world, Chunk* chunk, ref LightEngine light, ref VertexBuilder out_, ref VertexBuilder water, ref List!Light lamps) {
@@ -278,18 +314,27 @@ void meshChunk(ref World world, Chunk* chunk, ref LightEngine light, ref VertexB
 				}
 				if (emissive) {
 					Light l;
-					if (makeLight(l, Vec3(wx, y, wz), [0, 0, 0], [16, 16, 16], [-r, -g, -bl], open)) lamps.add(l);
+					float size = 16;
+					if (b == Block.lava && lavaSquare(world, wx & ~1, y, wz & ~1)) {
+						// one lamp for four blocks of a lake
+						if ((x & 1) || (z & 1)) continue;
+						size = 31.5f; // (the largest that a lamp can be)
+						open = 1 << 2;
+					}
+					if (makeLight(l, Vec3(wx, y, wz), [0, 0, 0], [size, 16, size], [-r, -g, -bl], open)) lamps.add(l);
 				}
 			}
 		}
 	}
 }
 
-// wires run to every redstone part, the other parts only reach out to wires
+// wires run to every redstone part, the other parts only reach out to wires. Panes of glass join, fences also reach to walls
 private uint connectionsOf(ref World world, ubyte block, int x, int y, int z) {
 	bool wire = block == Block.wireOff || block == Block.wireOn;
 	bool connects(int nx, int ny, int nz) {
 		ubyte n = world.getBlock(nx, ny, nz);
+		if (block == Block.glass) return n == Block.glass;
+		if (block == Block.fence) return n == Block.fence || (isOpaqueCube(n) && !isLeaves(n));
 		return wire ? isRedstonePart(n) : n == Block.wireOff || n == Block.wireOn;
 	}
 	uint c = 0;
@@ -297,7 +342,8 @@ private uint connectionsOf(ref World world, ubyte block, int x, int y, int z) {
 	if (connects(x + 1, y, z)) c |= connectEast;
 	if (connects(x, y, z - 1)) c |= connectNorth;
 	if (connects(x, y, z + 1)) c |= connectSouth;
-	if (wire && connects(x, y + 1, z)) c |= connectUp;
+	if ((wire || block == Block.glass) && connects(x, y + 1, z)) c |= connectUp;
+	if (block == Block.glass && connects(x, y - 1, z)) c |= connectDown;
 	return c;
 }
 
@@ -311,6 +357,7 @@ private void meshModel(ref World world, ref LightEngine light, ubyte block, int 
 	ModelBox[maxModelBoxes] boxes;
 	int count = blockModel(block, connectionsOf(world, block, x, y, z), boxes);
 	float v = variation(x, y, z);
+	bool solid = blocksLight(block);
 	out_.material = materialOf(block);
 	foreach (ref box; boxes[0 .. count]) {
 		// emissive parts are marked with negative colors
@@ -338,6 +385,11 @@ private void meshModel(ref World world, ref LightEngine light, ubyte block, int 
 			int sky = light.skyAt(lx + d[0], y + d[1], lz + d[2]), glow = light.blockAt(lx + d[0], y + d[1], lz + d[2]);
 			if (light.skyAt(lx, y, lz) > sky) sky = light.skyAt(lx, y, lz);
 			if (light.blockAt(lx, y, lz) > glow) glow = light.blockAt(lx, y, lz);
+			// the voxel of a slab or of stairs is dark, the light comes from above into its open half
+			if (solid) {
+				if (light.skyAt(lx, y + 1, lz) > sky) sky = light.skyAt(lx, y + 1, lz);
+				if (light.blockAt(lx, y + 1, lz) > glow) glow = light.blockAt(lx, y + 1, lz);
+			}
 			size_t first = out_.length;
 			pushQuad(out_, p[0], p[1], p[2], p[3], r, g, b);
 			foreach (i; first .. out_.length) {
@@ -366,6 +418,103 @@ private void limb(ref VertexBuilder out_, Material material, Vec3 lo, Vec3 hi, f
 		v.y = pivot + y * c - z * s;
 		v.z = y * s + z * c;
 	}
+}
+
+private void cow(ref VertexBuilder out_, uint look, float phase, float swing) {
+	enum float[3] white = [0.88f, 0.86f, 0.82f], pink = [0.85f, 0.58f, 0.52f], horn = [0.82f, 0.78f, 0.66f], black = [0.05f, 0.05f, 0.05f];
+	static immutable float[3][3] coats = [[0.32f, 0.19f, 0.10f], [0.12f, 0.11f, 0.11f], [0.55f, 0.34f, 0.18f]];
+	float[3] coat = coats[look % 3];
+	legs(out_, Material.skin, coat, 0.33f, -0.36f, 0.42f, 0.19f, 0.55f, phase, swing);
+	limb(out_, Material.skin, Vec3(-0.36f, 0.52f, -0.52f), Vec3(0.36f, 1.16f, 0.60f), coat);
+	// patches
+	limb(out_, Material.skin, Vec3(-0.365f, 0.72f, -0.10f), Vec3(0.365f, 1.165f, 0.26f), white);
+	limb(out_, Material.skin, Vec3(-0.365f, 0.515f, -0.46f), Vec3(0.365f, 0.70f, -0.16f), white);
+	limb(out_, Material.skin, Vec3(-0.12f, 0.44f, 0.26f), Vec3(0.12f, 0.52f, 0.50f), pink);
+	limb(out_, Material.skin, Vec3(-0.21f, 0.92f, -0.86f), Vec3(0.21f, 1.32f, -0.48f), coat);
+	limb(out_, Material.skin, Vec3(-0.07f, 1.02f, -0.865f), Vec3(0.07f, 1.325f, -0.60f), white);
+	limb(out_, Material.skin, Vec3(-0.16f, 0.90f, -0.90f), Vec3(0.16f, 1.04f, -0.80f), pink);
+	foreach (x; cast(float[2]) [-0.27f, 0.20f]) limb(out_, Material.plain, Vec3(x, 1.24f, -0.68f), Vec3(x + 0.07f, 1.42f, -0.61f), horn);
+	foreach (x; cast(float[2]) [-0.19f, 0.11f]) limb(out_, Material.plain, Vec3(x, 1.14f, -0.865f), Vec3(x + 0.08f, 1.21f, -0.86f), black);
+	limb(out_, Material.hair, Vec3(-0.03f, 0.62f, 0.60f), Vec3(0.03f, 1.10f, 0.65f), coat);
+}
+
+private void skeleton(ref VertexBuilder out_, float phase, float swing) {
+	import core.stdc.math : sinf;
+	enum float[3] bone = [0.80f, 0.79f, 0.72f], dark = [0.10f, 0.09f, 0.09f], wood = [0.42f, 0.26f, 0.12f], cord = [0.85f, 0.85f, 0.86f];
+	float a = sinf(phase) * 0.75f * swing;
+	foreach (side; 0 .. 2) {
+		float x = side == 0 ? -0.17f : 0.07f;
+		limb(out_, Material.plain, Vec3(x, 0, -0.05f), Vec3(x + 0.10f, 0.75f, 0.05f), bone, 0.75f, side == 0 ? a : -a);
+	}
+	limb(out_, Material.plain, Vec3(-0.18f, 0.72f, -0.08f), Vec3(0.18f, 0.82f, 0.08f), bone);
+	limb(out_, Material.plain, Vec3(-0.05f, 0.82f, -0.04f), Vec3(0.05f, 1.38f, 0.05f), bone);
+	// ribs
+	foreach (i; 0 .. 4) limb(out_, Material.plain, Vec3(-0.21f, 0.92f + i * 0.12f, -0.11f), Vec3(0.21f, 0.98f + i * 0.12f, 0.11f), bone);
+	foreach (side; 0 .. 2) {
+		float x = side == 0 ? -0.33f : 0.23f;
+		limb(out_, Material.plain, Vec3(x, 0.70f, -0.05f), Vec3(x + 0.10f, 1.36f, 0.05f), bone, 1.30f, 1.45f + (side == 0 ? a : -a) * 0.08f);
+	}
+	limb(out_, Material.plain, Vec3(-0.21f, 1.38f, -0.21f), Vec3(0.21f, 1.80f, 0.21f), bone);
+	foreach (x; cast(float[2]) [-0.14f, 0.04f]) limb(out_, Material.plain, Vec3(x, 1.57f, -0.215f), Vec3(x + 0.10f, 1.65f, -0.21f), dark);
+	limb(out_, Material.plain, Vec3(-0.12f, 1.43f, -0.215f), Vec3(0.12f, 1.47f, -0.21f), dark);
+	limb(out_, Material.plain, Vec3(-0.03f, 1.50f, -0.215f), Vec3(0.03f, 1.54f, -0.21f), dark);
+	// the bow, upright in front of the hands
+	foreach (i; 0 .. 5) {
+		float y = 0.93f + i * 0.15f, z = -0.80f + (i == 2 ? 0 : i == 1 || i == 3 ? 0.04f : 0.12f);
+		limb(out_, Material.plain, Vec3(0.25f, y, z), Vec3(0.29f, y + 0.16f, z + 0.05f), wood);
+	}
+	limb(out_, Material.plain, Vec3(0.265f, 0.95f, -0.64f), Vec3(0.275f, 1.66f, -0.63f), cord);
+}
+
+private void spider(ref VertexBuilder out_, float phase, float swing) {
+	import core.stdc.math : sinf;
+	enum float[3] body_ = [0.13f, 0.11f, 0.10f], leg = [0.18f, 0.14f, 0.12f], eye = [0.75f, 0.05f, 0.04f];
+	limb(out_, Material.wool, Vec3(-0.34f, 0.30f, 0.12f), Vec3(0.34f, 0.80f, 0.86f), body_);
+	limb(out_, Material.wool, Vec3(-0.20f, 0.34f, -0.22f), Vec3(0.20f, 0.66f, 0.14f), leg);
+	limb(out_, Material.wool, Vec3(-0.24f, 0.32f, -0.62f), Vec3(0.24f, 0.74f, -0.20f), body_);
+	foreach (i; 0 .. 4) {
+		float x = -0.19f + i * 0.10f;
+		limb(out_, Material.plain, Vec3(x, 0.55f, -0.63f), Vec3(x + 0.07f, 0.62f, -0.62f), eye);
+		if (i == 1 || i == 2) limb(out_, Material.plain, Vec3(x, 0.66f, -0.63f), Vec3(x + 0.05f, 0.70f, -0.62f), eye);
+	}
+	// four legs on each side: up to the knee and down again
+	foreach (i; 0 .. 8) {
+		float side = i < 4 ? -1 : 1, z = -0.17f + (i & 3) * 0.10f, spread = ((i & 3) - 1.5f) * 0.26f;
+		float step = sinf(phase * 2 + i * 1.7f) * 0.10f * swing;
+		void part(float x0, float x1, float y0, float y1, float dz) {
+			float a = side < 0 ? -x1 : x0, b = side < 0 ? -x0 : x1;
+			limb(out_, Material.plain, Vec3(a, y0, z + dz), Vec3(b, y1, z + dz + 0.07f), leg);
+		}
+		part(0.18f, 0.48f, 0.48f, 0.56f, spread * 0.4f + step * 0.5f);
+		part(0.45f, 0.72f, 0.55f, 0.63f, spread * 0.8f + step);
+		part(0.69f, 0.76f, 0.24f, 0.60f, spread * 1.1f + step);
+		part(0.74f, 0.81f, 0.0f, 0.28f, spread * 1.3f + step);
+	}
+}
+
+private void creeper(ref VertexBuilder out_, float phase, float swing) {
+	import core.stdc.math : sinf;
+	enum float[3] green = [0.26f, 0.60f, 0.22f], dark = [0.17f, 0.42f, 0.15f], black = [0.03f, 0.04f, 0.03f];
+	float a = sinf(phase * 1.4f) * 0.6f * swing;
+	foreach (i; 0 .. 4) {
+		float x = (i & 1) ? 0.01f : -0.23f, z = (i & 2) ? 0.10f : -0.32f;
+		size_t start = out_.length;
+		limb(out_, Material.leaves, Vec3(x, 0, -0.11f), Vec3(x + 0.22f, 0.34f, 0.11f), dark, 0.34f, ((i & 1) ^ (i >> 1)) ? a : -a);
+		foreach (k; start .. out_.length) out_.data[k].z += z + 0.11f;
+	}
+	limb(out_, Material.leaves, Vec3(-0.22f, 0.32f, -0.13f), Vec3(0.22f, 1.10f, 0.13f), green);
+	limb(out_, Material.leaves, Vec3(-0.25f, 1.10f, -0.25f), Vec3(0.25f, 1.60f, 0.25f), green);
+	foreach (x; cast(float[2]) [-0.18f, 0.06f]) limb(out_, Material.plain, Vec3(x, 1.36f, -0.256f), Vec3(x + 0.12f, 1.48f, -0.25f), black);
+	limb(out_, Material.plain, Vec3(-0.06f, 1.20f, -0.256f), Vec3(0.06f, 1.38f, -0.25f), black);
+	foreach (x; cast(float[2]) [-0.12f, 0.06f]) limb(out_, Material.plain, Vec3(x, 1.15f, -0.256f), Vec3(x + 0.06f, 1.30f, -0.25f), black);
+}
+
+private void arrow(ref VertexBuilder out_) {
+	enum float[3] wood = [0.50f, 0.34f, 0.16f], iron = [0.60f, 0.60f, 0.63f], feather = [0.92f, 0.92f, 0.93f];
+	limb(out_, Material.plain, Vec3(-0.015f, -0.015f, -0.30f), Vec3(0.015f, 0.015f, 0.32f), wood);
+	limb(out_, Material.plain, Vec3(-0.035f, -0.035f, -0.40f), Vec3(0.035f, 0.035f, -0.30f), iron);
+	limb(out_, Material.plain, Vec3(-0.07f, -0.006f, 0.18f), Vec3(0.07f, 0.006f, 0.32f), feather);
+	limb(out_, Material.plain, Vec3(-0.006f, -0.07f, 0.18f), Vec3(0.006f, 0.07f, 0.32f), feather);
 }
 
 private void human(ref VertexBuilder out_, uint look, float phase, float swing, bool zombie = false) {
@@ -497,7 +646,7 @@ private void droppedItem(ref VertexBuilder out_, ubyte item) {
 		size_t start = out_.length;
 		if (hasModel(item)) {
 			ModelBox[maxModelBoxes] boxes;
-			int count = blockModel(item, item == Block.wireOff ? connectWest | connectEast | connectNorth | connectSouth : 0, boxes);
+			int count = blockModel(item, item == Block.wireOff ? connectWest | connectEast | connectNorth | connectSouth : item == Block.fence ? connectWest | connectEast : 0, boxes);
 			foreach (ref box; boxes[0 .. count]) {
 				float k = box.emissive ? -1.0f : 1.0f;
 				foreach (f; 0 .. 6) {
@@ -553,6 +702,11 @@ void meshEntity(ref VertexBuilder out_, ubyte kind, uint look, float x, float y,
 		case EntityKind.pig: pig(out_, phase, swing); break;
 		case EntityKind.chicken: chicken(out_, phase, swing); break;
 		case EntityKind.zombie: human(out_, look, phase, swing, true); break;
+		case EntityKind.cow: cow(out_, look, phase, swing); break;
+		case EntityKind.skeleton: skeleton(out_, phase, swing); break;
+		case EntityKind.spider: spider(out_, phase, swing); break;
+		case EntityKind.creeper: creeper(out_, phase, swing); break;
+		case EntityKind.arrow: arrow(out_); break;
 		case EntityKind.minecart: minecart(out_); break;
 		case EntityKind.item:
 			if (!isItem(cast(ubyte) look)) return;

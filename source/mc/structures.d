@@ -13,11 +13,16 @@ module mc.structures;
 // even if a structure crosses chunk borders.
 
 import mc.world;
-import mc.terrain : terrainHeight;
+import mc.terrain : terrainHeight, biomeAt, generatorVersion;
 import mc.structure_file;
 import functions;
 
-enum int structureCount = 4;
+// watchtower, cabin, village and dungeon are all there was in the first version of the generator (terrain.d)
+private enum int firstStructures = 4;
+enum int structureCount = 19;
+int activeStructures() {
+	return generatorVersion == 1 ? firstStructures : structureCount;
+}
 __gshared Structure[structureCount] structures;
 private __gshared bool loaded;
 
@@ -30,6 +35,21 @@ void loadStructures() {
 	load(1, "cabin", import("cabin.mcs"));
 	load(2, "village", import("village.mcs"));
 	load(3, "dungeon", import("dungeon.mcs"));
+	load(4, "town", import("town.mcs"));
+	load(5, "castle", import("castle.mcs"));
+	load(6, "mansion", import("mansion.mcs"));
+	load(7, "pyramid", import("pyramid.mcs"));
+	load(8, "mageTower", import("mage_tower.mcs"));
+	load(9, "mineshaft", import("mineshaft.mcs"));
+	load(10, "ship", import("ship.mcs"));
+	load(11, "igloo", import("igloo.mcs"));
+	load(12, "ruins", import("ruins.mcs"));
+	load(13, "lighthouse", import("lighthouse.mcs"));
+	load(14, "windmill", import("windmill.mcs"));
+	load(15, "witchHut", import("witch_hut.mcs"));
+	load(16, "stoneCircle", import("stone_circle.mcs"));
+	load(17, "well", import("well.mcs"));
+	load(18, "crypt", import("crypt.mcs"));
 }
 
 private void load(int index, string name, string text) {
@@ -82,29 +102,26 @@ private struct Cached {
 	Layout layout;
 }
 
-private __gshared Cached[64] cache;
-private __gshared int cacheNext;
+// every cell has one place in it, where it takes the place of the one before
+private __gshared Cached[1024] cache;
 
-// the instance of structure s in a cell, false if there is none
-bool structureInCell(int s, int cellX, int cellZ, uint seed, ref Layout layout) {
+// The instance of structure s in a cell, null if there is none. Only valid until the next call
+const(Layout)* structureInCell(int s, int cellX, int cellZ, uint seed) {
 	loadStructures();
-	foreach (ref c; cache) {
-		if (c.valid && c.structure == s && c.cellX == cellX && c.cellZ == cellZ && c.seed == seed) {
-			if (c.exists) layout = c.layout;
-			return c.exists;
-		}
+	Cached* c = &cache[hash2(cellX, cellZ, s * 7919) % cache.length];
+	if (!c.valid || c.structure != s || c.cellX != cellX || c.cellZ != cellZ || c.seed != seed) {
+		// (looks at other cells, which may need the same place)
+		Layout layout;
+		bool exists = makeLayout(s, cellX, cellZ, seed, layout);
+		c.valid = true;
+		c.structure = s;
+		c.cellX = cellX;
+		c.cellZ = cellZ;
+		c.seed = seed;
+		c.exists = exists;
+		if (exists) c.layout = layout;
 	}
-	bool exists = makeLayout(s, cellX, cellZ, seed, layout);
-	Cached* c = &cache[cacheNext];
-	cacheNext = (cacheNext + 1) % cache.length;
-	c.valid = true;
-	c.structure = s;
-	c.cellX = cellX;
-	c.cellZ = cellZ;
-	c.seed = seed;
-	c.exists = exists;
-	if (exists) c.layout = layout;
-	return exists;
+	return c.exists ? &c.layout : null;
 }
 
 // lowest and highest ground below a rectangle (sampled)
@@ -143,6 +160,16 @@ private bool makeLayout(int s, int cellX, int cellZ, uint seed, ref Layout layou
 	const Structure* def = &structures[s];
 	uint h = hash2(cellX, cellZ, seed ^ def.salt);
 	if (h % 100 >= def.chance) return false;
+	foreach (attempt; 0 .. def.tries) {
+		if (attempt > 0) h = hash2(cellX, cellZ, h + attempt);
+		if (makeLayoutAt(s, cellX, cellZ, seed, h, layout)) return true;
+	}
+	return false;
+}
+
+// h: random number that chooses the place in the cell
+private bool makeLayoutAt(int s, int cellX, int cellZ, uint seed, uint h, ref Layout layout) {
+	const Structure* def = &structures[s];
 	Part start = makePart(def, 0, (h >> 8) & 3);
 	if (def.stitched) {
 		// the start is far enough from the border of the cell for all pieces to stay inside
@@ -159,9 +186,25 @@ private bool makeLayout(int s, int cellX, int cellZ, uint seed, ref Layout layou
 	bool surface = (levelsOf(*def, 0) & onSurface) != 0;
 	int lowest, highest;
 	groundRange(start.x, start.z, start.sizeX, start.sizeZ, seed, lowest, highest);
-	if (surface && (lowest <= seaLevel + 1 || highest - lowest > def.slope)) return false;
 	int ground = terrainHeight(start.x + start.sizeX / 2, start.z + start.sizeZ / 2, seed);
-	if (def.underground > 0) {
+	if (def.floats >= 0) {
+		// the ground stays below the hull
+		if (highest >= seaLevel - def.floats) return false;
+	} else if (surface && (lowest <= seaLevel + 1 || highest - lowest > def.slope)) {
+		return false;
+	}
+	if (def.shore > 0) {
+		bool water;
+		foreach (i; 0 .. 9) {
+			int x = start.x + start.sizeX / 2 + (i % 3 - 1) * def.shore, z = start.z + start.sizeZ / 2 + (i / 3 - 1) * def.shore;
+			if (terrainHeight(x, z, seed) < seaLevel - 1) water = true;
+		}
+		if (!water) return false;
+	}
+	if (def.biomes != 0 && !(def.biomes & (1u << biomeAt(start.x + start.sizeX / 2, start.z + start.sizeZ / 2, ground, seed)))) return false;
+	if (def.floats >= 0) {
+		start.y = seaLevel - def.floats;
+	} else if (def.underground > 0) {
 		start.y = ground - def.underground;
 		if (surface) {
 			// the shaft ends one block above the ground
@@ -298,8 +341,8 @@ private bool overlaps(int s, int x, int z, int sizeX, int sizeZ, uint levels, ui
 	int spacing = structures[s].spacing;
 	foreach (cz; floorDiv(z, spacing) .. floorDiv(z + sizeZ - 1, spacing) + 1) {
 		foreach (cx; floorDiv(x, spacing) .. floorDiv(x + sizeX - 1, spacing) + 1) {
-			Layout layout = void;
-			if (structureInCell(s, cx, cz, seed, layout) && layout.touches(structures[s], x, z, sizeX, sizeZ, levels)) return true;
+			const(Layout)* layout = structureInCell(s, cx, cz, seed);
+			if (layout !is null && layout.touches(structures[s], x, z, sizeX, sizeZ, levels)) return true;
 		}
 	}
 	return false;
@@ -307,7 +350,7 @@ private bool overlaps(int s, int x, int z, int sizeX, int sizeZ, uint levels, ui
 
 // keeps trees away from the walls
 bool nearStructure(int x, int z, int margin, uint seed) {
-	foreach (s; 0 .. structureCount) {
+	foreach (s; 0 .. activeStructures()) {
 		if (overlaps(s, x - margin, z - margin, 2 * margin + 1, 2 * margin + 1, onSurface, seed)) return true;
 	}
 	return false;
@@ -317,12 +360,12 @@ bool nearStructure(int x, int z, int margin, uint seed) {
 void placeStructures(ref Chunk chunk, uint seed) {
 	loadStructures();
 	int ox = chunk.cx * chunkSize, oz = chunk.cz * chunkSize;
-	foreach (s; 0 .. structureCount) {
+	foreach (s; 0 .. activeStructures()) {
 		int spacing = structures[s].spacing;
 		foreach (cz; floorDiv(oz, spacing) .. floorDiv(oz + chunkSize - 1, spacing) + 1) {
 			foreach (cx; floorDiv(ox, spacing) .. floorDiv(ox + chunkSize - 1, spacing) + 1) {
-				Layout layout = void;
-				if (!structureInCell(s, cx, cz, seed, layout) || !layout.touches(structures[s], ox, oz, chunkSize, chunkSize, onSurface | below)) continue;
+				const(Layout)* layout = structureInCell(s, cx, cz, seed);
+				if (layout is null || !layout.touches(structures[s], ox, oz, chunkSize, chunkSize, onSurface | below)) continue;
 				// first clear above all pieces, then build them (they can be on top of each other)
 				foreach (ref part; layout.parts[0 .. layout.count]) prepare(chunk, structures[s], part, seed);
 				foreach (ref part; layout.parts[0 .. layout.count]) build(chunk, structures[s], part, seed);
@@ -334,6 +377,7 @@ void placeStructures(ref Chunk chunk, uint seed) {
 // foundation, and no trees or ground above the roof
 private void prepare(ref Chunk chunk, ref const Structure def, ref const Part part, uint seed) {
 	const Piece* piece = &def.pieces[part.piece];
+	if (def.floats >= 0) return; // nothing grows on the sea
 	bool underground = def.underground > 0;
 	if (underground && piece.repeatUp == 0) return;
 	foreach (v; 0 .. piece.depth) {

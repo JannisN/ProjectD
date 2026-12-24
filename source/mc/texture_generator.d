@@ -127,6 +127,53 @@ private V2 cells(V2 p, float f, uint which = 0) {
 	return cells2(p, f, f, which);
 }
 
+// ---- blocks of walls ----
+
+// Bricks in rows that are moved by half a brick, across and rows of them per block. x: distance to the joint in
+// blocks, y: random number of the brick
+private V2 brickAt(V2 p, int across, int rows) {
+	int row = cast(int) floorf(p.y * rows);
+	float along = p.x * across + (row & 1) * 0.5f;
+	int column = cast(int) floorf(along);
+	float u = along - column, v = p.y * rows - row;
+	return V2(min(min(u, 1 - u) / across, min(v, 1 - v) / rows), hash(wrap(column, across * blocks), wrap(row, rows * blocks), 70));
+}
+private bool isBrick(Material m) {
+	return m == Material.stoneBricks || m == Material.mossyStoneBricks || m == Material.bricks;
+}
+private V2 brickOf(Material m, V2 p) {
+	return m == Material.bricks ? brickAt(p, 2, 4) : brickAt(p, 1, 2);
+}
+// 0 .. 1, where moss grows: in patches, more in the joints
+private float mossAt(V2 p, float joint) {
+	return smoothstep(0.52f, 0.62f, noise(p, 2, 80) * 0.6f + noise(p, 6, 81) * 0.4f + 0.1f * joint);
+}
+private enum V3 mossColor = V3(0.22f, 0.38f, 0.12f), mortar = V3(0.55f, 0.52f, 0.48f);
+
+// books on two shelves. x: 0 shelf, 1 book, 2 dark gap above the books, y: random number of the book, z: 0 .. 1 across its back
+private V3 bookAt(V2 p) {
+	float shelf = p.y * 2, y = shelf - floorf(shelf);
+	if (y < 0.14f) return V3(0, 0, 0);
+	enum int perBlock = 7;
+	float along = p.x * perBlock;
+	int column = cast(int) floorf(along);
+	float id = hash(wrap(column, perBlock * blocks), wrap(cast(int) floorf(shelf), 2 * blocks), 90);
+	return V3(y > 0.72f + 0.2f * id ? 2 : 1, id, along - column);
+}
+private V3 bookColor(float id) {
+	static immutable V3[6] colors = [V3(0.42f, 0.08f, 0.06f), V3(0.08f, 0.18f, 0.40f), V3(0.10f, 0.28f, 0.11f), V3(0.46f, 0.32f, 0.09f), V3(0.28f, 0.10f, 0.30f), V3(0.50f, 0.44f, 0.32f)];
+	return colors[cast(int) (id * 5.999f)];
+}
+// the dark dashes of birch bark, 0 .. 1
+private float dashAt(V2 p) {
+	return smoothstep(0.70f, 0.78f, noise2(p, 3, 14, 95));
+}
+// layers of sandstone: height of the ledge at the top and bottom of a block
+private float ledgeAt(V2 p) {
+	float y = fract(p.y);
+	return max(step(0.75f, y), 1 - step(0.25f, y));
+}
+
 // ---- 8 x 8 ----
 
 private float grainHeight(V2 p) {
@@ -145,10 +192,22 @@ private float pixelHeight(Material material, bool top, V2 p) {
 	float grain = squares(p, 16);
 	switch (material) {
 		case Material.cobble: return 0.075f * smoothstep(0, 0.35f, cells(p, 3).x) + 0.02f * grain;
-		case Material.stone, Material.coalOre, Material.ironOre, Material.redstoneOre: {
+		case Material.stone, Material.coalOre, Material.ironOre, Material.redstoneOre, Material.goldOre, Material.diamondOre: {
 			float h = 0.06f * noise(p, 3) + 0.03f * noise(p, 9, 1);
 			return isOre(material) ? h + 0.03f * step(0.80f, orePixel(p)) : h;
 		}
+		case Material.mossyCobble: return max(0.075f * smoothstep(0, 0.35f, cells(p, 3).x), 0.05f * mossAt(p, 0)) + 0.02f * grain;
+		case Material.stoneBricks, Material.mossyStoneBricks, Material.bricks:
+			return 0.05f * step(material == Material.bricks ? 0.035f : 0.045f, brickOf(material, p).x) + 0.02f * grain;
+		case Material.sandstone: return top ? 0.015f * grain : 0.03f * ledgeAt(p) + 0.012f * grain;
+		case Material.gravel: return 0.06f * smoothstep(0, 0.4f, cells(p, 6).x) + 0.02f * grain;
+		case Material.birchWood: return top ? 0.02f * sinf(fromMiddle(p) * 50) : 0.02f * grain - 0.03f * step(0.5f, dashAt(p));
+		case Material.hay: return 0.05f * squaresAlong(p, 16, 3);
+		case Material.bookshelf: {
+			V3 b = bookAt(p);
+			return b.x == 0 ? 0.05f : b.x == 1 ? 0.03f + 0.015f * b.y : 0;
+		}
+		case Material.ice: return 0.012f * noise(p, 3);
 		case Material.planks: {
 			float across = fract(p.y * 4), along = alongBoard(p);
 			return 0.04f * smoothstep(0, 0.33f, min(across, 1 - across)) * smoothstep(0, 0.08f, min(along, 1 - along)) + 0.012f * noise2(p, 4, 32);
@@ -168,6 +227,12 @@ private float pixelHeight(Material material, bool top, V2 p) {
 		case Material.skin: return 0.004f * grain;
 		default: return 0.012f * grain;
 	}
+}
+
+// a random number for every stalk, n per block, that ends after 1 / length blocks
+private float squaresAlong(V2 p, int n, int length) {
+	int column = wrap(cast(int) floorf(p.x * n), n * blocks);
+	return hash(column, wrap(cast(int) floorf(p.y * length + hash(column, 0, 97)), length * blocks), 96);
 }
 
 private float orePixel(V2 p) {
@@ -193,11 +258,52 @@ private V3 pixelColor(Material material, bool top, bool side, V3 base, V2 p) {
 			V2 c = cells(p, 3);
 			return mul(base, c.x < 0.09f ? 0.6f : 0.82f + 0.38f * c.y + 0.1f * grain);
 		}
-		case Material.stone, Material.coalOre, Material.ironOre, Material.redstoneOre: {
+		case Material.stone, Material.coalOre, Material.ironOre, Material.redstoneOre, Material.goldOre, Material.diamondOre: {
 			if (isOre(material) && orePixel(p) > 0.80f) return mul(oreColor(material), 0.85f + 0.35f * grain);
 			float crack = fabsf(noise(p, 3, 5) - 0.5f) < 0.035f ? 0.75f : 1;
 			return mul(base, crack * (0.84f + 0.22f * noise(p, 5, 2) + 0.1f * grain));
 		}
+		case Material.mossyCobble: {
+			V2 c = cells(p, 3);
+			V3 stone = mul(base, c.x < 0.09f ? 0.6f : 0.82f + 0.38f * c.y + 0.1f * grain);
+			return mossAt(p, c.x < 0.09f ? 1 : 0) > 0.5f ? mul(mossColor, 0.75f + 0.5f * grain) : stone;
+		}
+		case Material.stoneBricks, Material.mossyStoneBricks, Material.bricks: {
+			V2 b = brickOf(material, p);
+			bool joint = b.x < (material == Material.bricks ? 0.035f : 0.045f);
+			if (material == Material.mossyStoneBricks && mossAt(p, joint ? 1 : 0) > 0.5f) return mul(mossColor, 0.75f + 0.5f * grain);
+			if (joint) return material == Material.bricks ? mul(mortar, 0.85f + 0.25f * grain) : mul(base, 0.55f + 0.1f * grain);
+			return mul(base, 0.80f + 0.24f * b.y + 0.16f * grain);
+		}
+		case Material.sandstone: {
+			float shade = 0.92f + 0.12f * grain;
+			if (!top) {
+				float y = fract(p.y);
+				if ((y > 0.68f && y < 0.75f) || (y > 0.18f && y < 0.25f)) shade *= 0.78f;
+				else if (y > 0.25f && y < 0.68f) shade *= 0.90f + 0.1f * noise2(p, 2, 12, 71);
+			}
+			return mul(base, shade);
+		}
+		case Material.gravel: {
+			V2 c = cells(p, 6);
+			V3 stone = mul(base, c.x < 0.12f ? 0.6f : 0.72f + 0.56f * c.y + 0.12f * grain);
+			return c.y > 0.7f ? mul(stone, V3(1.12f, 0.98f, 0.88f)) : stone;
+		}
+		case Material.birchWood: return mul(base, dashAt(p) > 0.5f ? 0.16f + 0.1f * grain : 0.88f + 0.16f * grain);
+		case Material.hay: {
+			float y = fract(p.y);
+			if (!top && ((y > 0.18f && y < 0.26f) || (y > 0.74f && y < 0.82f))) return mul(V3(0.50f, 0.14f, 0.08f), 0.85f + 0.3f * grain);
+			return mul(base, 0.68f + 0.5f * squaresAlong(p, 16, 3));
+		}
+		case Material.bookshelf: {
+			V3 b = bookAt(p);
+			if (b.x == 0) return mul(base, 0.75f + 0.2f * grain);
+			if (b.x == 2) return mul(base, 0.16f);
+			float back = p.y * 2 - floorf(p.y * 2);
+			bool band = b.y > 0.4f && back > 0.52f && back < 0.64f;
+			return mul(band ? V3(0.75f, 0.58f, 0.22f) : bookColor(b.y), b.z < 0.15f ? 0.5f : 0.85f + 0.25f * grain);
+		}
+		case Material.ice: return mul(base, (fabsf(noise(p, 2, 72) - 0.5f) < 0.03f ? 1.22f : 0.92f) + 0.08f * grain);
 		case Material.planks: {
 			float gap = fract(p.y * 4) < 0.2f || alongBoard(p) < 0.06f ? 0.68f : 1;
 			return mul(base, gap * (0.88f + 0.2f * hash(boardOf(p), 1, 21) + 0.16f * (noise2(p, 3, 40) - 0.5f)));
@@ -294,7 +400,7 @@ private float blades(V2 p, float slope, float across, uint which) {
 // the pattern of a material, everything else follows from it. x: height in blocks, y and z: masks for the colors
 private V3 finePattern(Material material, bool top, V2 p) {
 	switch (material) {
-		case Material.stone, Material.coalOre, Material.ironOre, Material.redstoneOre: {
+		case Material.stone, Material.coalOre, Material.ironOre, Material.redstoneOre, Material.goldOre, Material.diamondOre: {
 			float c = crack(p, 0.035f), rough = fbm(p, 3, 5);
 			V3 r = V3(0.075f * rough - 0.035f * (1 - c), rough, c);
 			if (isOre(material)) {
@@ -312,6 +418,60 @@ private V3 finePattern(Material material, bool top, V2 p) {
 			V2 c = cells2(p, 3, 3, 0, bend, bend);
 			float dome = smoothstep(0, 0.45f, c.x);
 			return V3(0.075f * dome * (2 - dome) + 0.03f * fbm(p, 12, 4), c.y, smoothstep(0.03f, 0.14f, c.x));
+		}
+		case Material.mossyCobble: {
+			float bend = 0.12f * noise(p, 9, 4);
+			V2 c = cells2(p, 3, 3, 0, bend, bend);
+			float dome = smoothstep(0, 0.45f, c.x), moss = mossAt(p, 1 - smoothstep(0, 0.2f, c.x));
+			float stone = 0.075f * dome * (2 - dome) + 0.03f * fbm(p, 12, 4);
+			// negative: moss
+			return V3(mix(stone, 0.055f + 0.05f * fbm(p, 24, 2, 82), moss), c.y, moss > 0.02f ? -moss : smoothstep(0.03f, 0.14f, c.x));
+		}
+		case Material.stoneBricks, Material.mossyStoneBricks, Material.bricks: {
+			V2 b = brickOf(material, V2(p.x + 0.006f * (noise(p, 12, 73) - 0.5f), p.y + 0.006f * (noise(p, 12, 74) - 0.5f)));
+			bool small = material == Material.bricks;
+			float inside = smoothstep(small ? 0.012f : 0.010f, small ? 0.026f : 0.034f, b.x);
+			float h = 0.04f * inside + 0.022f * fbm(p, 10, 4, 75);
+			if (material == Material.mossyStoneBricks) {
+				float moss = mossAt(p, 1 - inside);
+				if (moss > 0.02f) return V3(mix(h, 0.045f + 0.04f * fbm(p, 24, 2, 82), moss), b.y, -moss);
+			}
+			return V3(h, b.y, inside);
+		}
+		case Material.sandstone: {
+			float grains = fbm(p, 40, 2);
+			if (top) return V3(0.01f * grains, grains, 1);
+			float y = fract(p.y), wear = 0.015f * noise(p, 8, 76);
+			float ledge = max(smoothstep(0.70f, 0.74f, y + wear), 1 - smoothstep(0.24f, 0.28f, y + wear));
+			float layers = fbm2(p, 2, 18, 2, 77);
+			return V3(0.03f * ledge + 0.012f * layers + 0.006f * grains, layers, 0.55f + 0.45f * ledge);
+		}
+		case Material.gravel: {
+			float bend = 0.2f * noise(p, 12, 4);
+			V2 c = cells2(p, 7, 7, 0, bend, bend);
+			float dome = smoothstep(0, 0.5f, c.x);
+			return V3(0.05f * dome * (2 - dome) + 0.01f * fbm(p, 30, 2, 5), c.y, smoothstep(0.02f, 0.2f, c.x));
+		}
+		case Material.birchWood: {
+			if (top) return finePattern(Material.wood, true, p);
+			float dash = dashAt(p), rough = fbm2(p, 4, 24, 3, 98);
+			return V3(0.01f * rough - 0.014f * dash, rough, dash);
+		}
+		case Material.hay: {
+			float stalk = fbm2(V2(p.x + 0.02f * noise(p, 5), p.y), 34, 2, 2, 99), y = fract(p.y);
+			float band = top ? 0 : step(0.19f, y) * step(y, 0.25f) + step(0.75f, y) * step(y, 0.81f);
+			return V3(0.05f * stalk * (1 - 0.7f * band), stalk, band);
+		}
+		case Material.bookshelf: {
+			V3 b = bookAt(p);
+			if (b.x == 0) return V3(0.05f + 0.006f * fbm2(p, 6, 40, 2), 0, 0);
+			if (b.x == 2) return V3(0, b.y, 2);
+			float round = 1 - (2 * b.z - 1) * (2 * b.z - 1);
+			return V3(0.018f + 0.022f * round, b.y, 1);
+		}
+		case Material.ice: {
+			float c = crack(p, 0.02f), soft = fbm(p, 2, 4, 78);
+			return V3(0.01f * soft - 0.004f * (1 - c), soft, c);
 		}
 		case Material.planks: {
 			int board = boardOf(p);
@@ -392,7 +552,7 @@ private V3 finePattern(Material material, bool top, V2 p) {
 private V3 fineColor(Material material, bool top, bool side, V3 base, V2 p) {
 	V3 m = finePattern(material, top, p);
 	switch (material) {
-		case Material.stone, Material.coalOre, Material.ironOre, Material.redstoneOre: {
+		case Material.stone, Material.coalOre, Material.ironOre, Material.redstoneOre, Material.goldOre, Material.diamondOre: {
 			V3 stone = mul(base, (0.55f + 0.8f * m.y) * mix(0.55f, 1, max(m.z, 0)));
 			if (m.z < 0) stone = mix(mul(base, 0.55f + 0.8f * m.y), mul(oreColor(material), 0.75f + 0.6f * m.y), -m.z);
 			return mul(stone, mix(V3(1, 1, 1), V3(1.05f, 1, 0.93f), noise(p, 1.5f, 8)));
@@ -401,6 +561,28 @@ private V3 fineColor(Material material, bool top, bool side, V3 base, V2 p) {
 			V3 stone = mul(mul(base, (0.72f + 0.5f * m.y) * (0.75f + 0.5f * fbm(p, 9, 4))), mix(V3(1.04f, 1, 0.95f), V3(0.94f, 0.99f, 1.05f), fract(m.y * 7)));
 			return mix(mul(base, V3(0.42f, 0.40f, 0.37f)), stone, m.z);
 		}
+		case Material.mossyCobble, Material.mossyStoneBricks, Material.stoneBricks, Material.bricks: {
+			float rough = fbm(p, 9, 4, 4);
+			V3 joint = material == Material.bricks ? mul(mortar, 0.6f + 0.7f * rough) : mul(base, 0.35f + 0.3f * rough);
+			V3 stone = mix(joint, mul(base, (0.72f + 0.36f * m.y) * (0.68f + 0.6f * rough)), max(m.z, 0));
+			if (m.z >= 0) return stone;
+			return mix(mul(base, 0.8f), mul(mossColor, 0.35f + 1.2f * fbm(p, 24, 2, 82)), -m.z);
+		}
+		case Material.sandstone: return mul(base, m.z * (0.78f + 0.4f * m.y));
+		case Material.gravel: return mul(mul(base, (0.55f + 0.8f * m.y) * mix(0.35f, 1, m.z)), mix(V3(1.1f, 1, 0.9f), V3(0.94f, 1, 1.06f), fract(m.y * 7)));
+		case Material.birchWood:
+			if (top) return fineColor(Material.wood, true, side, baseColor(Material.wood), p);
+			return mul(base, mix(0.78f + 0.4f * m.y, 0.12f + 0.15f * m.y, m.z));
+		case Material.hay: return mix(mul(base, 0.35f + 1.15f * m.y), V3(0.46f, 0.12f, 0.07f), m.z);
+		case Material.bookshelf: {
+			if (m.z == 0) return mul(base, 0.6f + 0.6f * fbm2(p, 6, 40, 2));
+			if (m.z == 2) return mul(base, 0.10f);
+			float back = p.y * 2 - floorf(p.y * 2), across = bookAt(p).z;
+			bool gold = m.y > 0.4f && ((back > 0.54f && back < 0.56f) || (back > 0.60f && back < 0.62f) || (back > 0.24f && back < 0.26f));
+			float light = 0.25f + 0.85f * (1 - (2 * across - 1) * (2 * across - 1));
+			return mul(gold ? V3(0.85f, 0.64f, 0.22f) : mul(bookColor(m.y), 0.8f + 0.4f * fbm(p, 30, 2)), light);
+		}
+		case Material.ice: return mix(mul(base, V3(1.35f, 1.22f, 1.08f)), mul(base, 0.84f + 0.26f * m.y), m.z);
 		case Material.planks: {
 			V3 wood = mul(mul(base, 0.80f + 0.28f * hash(boardOf(p), 1, 21)), mix(V3(0.80f, 0.74f, 0.66f), V3(1.08f, 1.08f, 1.08f), m.y));
 			return mul(wood, mix(0.38f, 1, m.z));
@@ -443,10 +625,11 @@ private V3 earth(V3 base, V3 m) {
 // ---- colors ----
 
 private bool isOre(Material m) {
-	return m >= Material.coalOre && m <= Material.redstoneOre;
+	return (m >= Material.coalOre && m <= Material.redstoneOre) || m == Material.goldOre || m == Material.diamondOre;
 }
 private V3 oreColor(Material m) {
-	return m == Material.coalOre ? V3(0.07f, 0.07f, 0.08f) : m == Material.ironOre ? V3(0.78f, 0.56f, 0.42f) : V3(0.70f, 0.04f, 0.03f);
+	return m == Material.coalOre ? V3(0.07f, 0.07f, 0.08f) : m == Material.ironOre ? V3(0.78f, 0.56f, 0.42f) : m == Material.goldOre ? V3(0.95f, 0.68f, 0.14f)
+		: m == Material.diamondOre ? V3(0.28f, 0.82f, 0.80f) : V3(0.70f, 0.04f, 0.03f);
 }
 
 // The images have the colors of the usual block of a material. Where something has another color, the shader
@@ -455,12 +638,19 @@ private V3 baseColor(Material m) {
 	switch (m) {
 		case Material.grass: return V3(0.30f, 0.65f, 0.20f);
 		case Material.dirt: return V3(0.45f, 0.30f, 0.17f);
-		case Material.stone, Material.coalOre, Material.ironOre, Material.redstoneOre: return V3(0.50f, 0.50f, 0.52f);
-		case Material.cobble: return V3(0.42f, 0.42f, 0.42f);
+		case Material.stone, Material.coalOre, Material.ironOre, Material.redstoneOre, Material.goldOre, Material.diamondOre: return V3(0.50f, 0.50f, 0.52f);
+		case Material.stoneBricks, Material.mossyStoneBricks: return V3(0.48f, 0.48f, 0.49f);
+		case Material.bricks: return V3(0.58f, 0.27f, 0.20f);
+		case Material.sandstone: return V3(0.80f, 0.71f, 0.46f);
+		case Material.gravel: return V3(0.46f, 0.43f, 0.41f);
+		case Material.birchWood: return V3(0.78f, 0.76f, 0.70f);
+		case Material.hay: return V3(0.80f, 0.64f, 0.16f);
+		case Material.ice: return V3(0.55f, 0.74f, 0.92f);
+		case Material.cobble, Material.mossyCobble: return V3(0.42f, 0.42f, 0.42f);
 		case Material.wood: return V3(0.40f, 0.27f, 0.12f);
 		case Material.leaves: return V3(0.15f, 0.45f, 0.12f);
 		case Material.sand: return V3(0.85f, 0.80f, 0.55f);
-		case Material.planks: return V3(0.75f, 0.58f, 0.33f);
+		case Material.planks, Material.bookshelf: return V3(0.75f, 0.58f, 0.33f);
 		case Material.snow: return V3(0.80f, 0.817f, 0.843f); // darker than the block, to leave room for the glitter
 		default: return V3(0.5f, 0.5f, 0.5f);
 	}
@@ -497,7 +687,8 @@ private bool drawSet(int set, const(char)* colorFile, const(char)* normalFile) {
 		foreach (y; 0 .. size) {
 			foreach (x; 0 .. size) {
 				V2 p = at(x, y);
-				seed = side && set != 0 ? Material.dirt : layer;
+				// (the cut wood keeps the pattern that it had when there were fewer materials)
+				seed = side && set != 0 ? Material.dirt : side ? 18 : top ? 19 : layer;
 				heights[y * size + x] = set == 0 ? grainHeight(p) : set == 1 ? pixelHeight(relief, top, p) : finePattern(relief, top, p).x;
 				V3 c = set == 0 ? grainColor(material, isOre(material), base, p) : set == 1 ? pixelColor(material, top, side, base, p) : fineColor(material, top, side, base, p);
 				size_t i = ((above + y) * width + left + x) * 3;

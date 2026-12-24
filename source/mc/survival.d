@@ -12,8 +12,9 @@ enum int maxHealth = 20, maxFood = 20;
 enum float maxAir = 10; // seconds
 private enum float safeFall = 3.2f; // blocks that do not hurt
 
-enum Cause : ubyte { fall, drowning, hunger, zombie, explosion, abyss, shot }
-static immutable string[Cause.max + 1] causeTexts = [" fell from a high place", " drowned", " starved", " was killed by a zombie", " blew up", " fell out of the world", " was shot by "];
+enum Cause : ubyte { fall, drowning, hunger, zombie, explosion, abyss, shot, lava, cactus, skeleton, spider, creeper, campfire }
+static immutable string[Cause.max + 1] causeTexts = [" fell from a high place", " drowned", " starved", " was killed by a zombie", " blew up", " fell out of the world", " was shot by ", " burned in lava", " hugged a cactus",
+	" was shot by a skeleton", " was bitten by a spider", " was blown up by a creeper", " stood in a campfire"];
 
 struct Survivor {
 	GameMode mode;
@@ -32,7 +33,7 @@ struct Survivor {
 	private float peak = 0; // height from which the player falls
 	private float lastX = 0, lastY = 0, lastZ = 0;
 	private bool placed; // the last position is known
-	private float safeTimer = 0, healTimer = 0, hurtTimer = 0;
+	private float safeTimer = 0, healTimer = 0, hurtTimer = 0, burnTimer = 0;
 
 	bool plays() const {
 		return mode == GameMode.survival && !dead;
@@ -63,6 +64,18 @@ struct Survivor {
 		placed = false;
 	}
 
+	// a hit of a monster, a bullet or an explosion: the armor takes a part of it
+	private float throughArmor(float amount) {
+		ubyte worn = inventory.slots[armorSlot].item;
+		if (!plays() || amount <= 0 || !isArmor(worn)) return amount;
+		inventory.useUp(armorSlot);
+		inventoryChanged = true;
+		return amount * (1 - protection(worn));
+	}
+	bool hit(float amount) {
+		return safeTimer <= 0 && damage(throughArmor(amount), true);
+	}
+
 	// true if that was the end. sudden: a hit, right after one the next does nothing
 	bool damage(float amount, bool sudden) {
 		if (!plays() || amount <= 0 || (sudden && safeTimer > 0)) return false;
@@ -77,7 +90,7 @@ struct Survivor {
 
 	// a bullet: unlike other hits many of them can follow quickly. Nobody is shot right after a new start
 	bool shoot(float amount) {
-		return safeTimer <= 0.5f && damage(amount, false);
+		return safeTimer <= 0.5f && damage(throughArmor(amount), false);
 	}
 
 	// the client says where it is. Returns the damage from falling
@@ -94,7 +107,8 @@ struct Survivor {
 		float walked = sqrtf(dx * dx + dz * dz);
 		if (walked < 5) food -= walked / 160; // walking makes hungry
 		float fell = 0;
-		if (world.getBlock(cast(int) floorf(x), cast(int) floorf(y), cast(int) floorf(z)) == Block.water) {
+		ubyte feet = world.getBlock(cast(int) floorf(x), cast(int) floorf(y), cast(int) floorf(z));
+		if (isFluid(feet) || isLadder(feet) || feet == Block.cobweb) {
 			peak = y;
 		} else if (y > lastY + 0.001f || playerCollides(world, x, y - 0.1f, z)) {
 			// it stands on something, or jumped up again since the last message
@@ -141,12 +155,35 @@ struct Survivor {
 		} else {
 			hurtTimer = 0;
 		}
-		if (y < -10) {
+		// lava, and the spines of a cactus
+		if (burnTimer > 0) burnTimer -= dt;
+		if (burnTimer <= 0 && !died) {
+			bool burns = touches(world, x, y, z, Block.lava, 0), pricked = !burns && touches(world, x, y, z, Block.cactus, 0.08f);
+			bool campfire = !burns && !pricked && world.getBlock(cast(int) floorf(x), cast(int) floorf(y + 0.1f), cast(int) floorf(z)) == Block.campfire;
+			if (burns || pricked || campfire) {
+				burnTimer = 0.5f;
+				cause = burns ? Cause.lava : pricked ? Cause.cactus : Cause.campfire;
+				died = damage(burns ? 4 : 1, false);
+			}
+		}
+		if (y < -10 && !died) {
 			cause = Cause.abyss;
 			if (damage(1000, false)) died = true;
 		}
 		if (shown(health) != oldHealth || shown(food) != oldFood || shown(air) != oldAir) statsChanged = true;
 		return died;
+	}
+
+	private static bool touches(ref World world, float x, float y, float z, ubyte block, float extra) {
+		float r = playerRadius + extra;
+		foreach (by; cast(int) floorf(y - extra) .. cast(int) floorf(y + playerHeight) + 1) {
+			foreach (bz; cast(int) floorf(z - r) .. cast(int) floorf(z + r) + 1) {
+				foreach (bx; cast(int) floorf(x - r) .. cast(int) floorf(x + r) + 1) {
+					if (world.getBlock(bx, by, bz) == block) return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	// as the client sees it, rounded up

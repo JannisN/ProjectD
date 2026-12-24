@@ -120,6 +120,7 @@ struct App {
 	float velocityY = 0;
 	float yaw = 0, pitch = 0;
 	bool onGround, flying, spawned;
+	float stepUp = 0; // how far the camera is still below the eyes after a step
 	ubyte[hotbarSlots] hotbar = [ // of the creative mode, items
 		Block.grass, Block.stone, Block.planks, Block.torch, Block.wireOff, Block.leverOff,
 		Block.railNorthSouth, Block.poweredRailNorthSouth, Item.minecart];
@@ -190,7 +191,7 @@ struct App {
 		return fieldOfView / guns.zoom;
 	}
 	Camera eyeCamera() const {
-		return makeCamera(Vec3(pos.x, pos.y + playerEye, pos.z), yaw, pitch, viewAngle);
+		return makeCamera(Vec3(pos.x, pos.y + playerEye - stepUp, pos.z), yaw, pitch, viewAngle);
 	}
 
 	bool pressed(int key) {
@@ -604,7 +605,7 @@ struct App {
 			}
 			return;
 		}
-		if (block != Block.water) block = itemOfBlock(block);
+		if (!isFluid(block)) block = itemOfBlock(block);
 		foreach (i; 0 .. hotbarSlots) {
 			if (hotbar[i] == block) {
 				hotbarIndex = i;
@@ -614,6 +615,16 @@ struct App {
 		foreach (item; creativeItems) {
 			if (item == block) hotbar[hotbarIndex] = block;
 		}
+	}
+
+	// at the wall in front of the player, or at any other. False if there is none
+	bool hangLadder(int x, int y, int z, ref ubyte block) {
+		int first = sideOf(block);
+		foreach (i; 0 .. 4) {
+			block = withSide(block, (first + i) & 3);
+			if (ladderFits(net.world, x, y, z, block)) return true;
+		}
+		return false;
 	}
 
 	// pistons face the player, doors are on the near side of their block
@@ -627,23 +638,31 @@ struct App {
 			return pistonBlock(PistonPart.base, facing, block == Block.stickyPistonUp);
 		}
 		if (isRail(block)) return cast(ubyte) (block + (ax > az ? 1 : 0)); // straight, the server connects it to others
+		int direction = az >= ax ? (look.z < 0 ? 0 : 2) : (look.x > 0 ? 1 : 3);
+		if (isLadder(block) || isStairs(block) || isBed(block)) return withSide(block, direction); // stairs and beds lead away from the player
 		if (block == Block.doorSouth) {
-			int direction = az >= ax ? (look.z < 0 ? 0 : 2) : (look.x > 0 ? 1 : 3);
 			return makeDoor((direction + 2) & 3, false, false);
 		}
 		return block;
 	}
 
 	void placeSelected(int x, int y, int z, Vec3 look) {
-		if (y < 0 || y >= chunkHeight || isSolid(net.world.getBlock(x, y, z))) return; // only into air or water
+		if (y < 0 || y >= chunkHeight || !isReplaceable(net.world.getBlock(x, y, z))) return; // only into air, water or grass
 		ubyte block = oriented(heldItem(), look);
+		if (isLadder(block) && !hangLadder(x, y, z, block)) return;
 		if (hasCollision(block) && (blockIntersectsPlayer(x, y, z) || blockIntersectsEntity(x, y, z))) return;
-		if (needsGround(block) && !hasCollision(net.world.getBlock(x, y - 1, z))) return; // stands on something
+		if (needsGround(block) && !carries(net.world.getBlock(x, y - 1, z), block)) return; // stands on something
 		if (isDoor(block)) {
 			// needs room for the upper half
 			if (y + 1 >= chunkHeight) return;
 			ubyte above = net.world.getBlock(x, y + 1, z);
-			if ((above != Block.air && above != Block.water) || blockIntersectsPlayer(x, y + 1, z)) return;
+			if (!isReplaceable(above) || blockIntersectsPlayer(x, y + 1, z)) return;
+		}
+		if (isBed(block)) {
+			// needs room for the head
+			const int[2] step = sideSteps[bedPartner(block)];
+			if (!isReplaceable(net.world.getBlock(x + step[0], y, z + step[1])) || !hasCollision(net.world.getBlock(x + step[0], y - 1, z + step[1]))
+					|| blockIntersectsPlayer(x + step[0], y, z + step[1])) return;
 		}
 		net.sendSetBlock(x, y, z, block);
 		if (survival) net.inventory.take(hotbarIndex, 1); // the server will say the same
@@ -837,8 +856,8 @@ struct App {
 			bool entity = entityHit(eyes.pos, eyes.forward, hit.hit ? hit.distance : reach, id);
 			RemoteEntity* e = entity ? net.findEntity(id) : null;
 			ubyte block = hit.hit && !entity ? net.world.getBlock(hit.x, hit.y, hit.z) : 0;
-			bool usable = (e !is null && e.kind == EntityKind.minecart && net.riding == 0) || isLever(block) || isDoor(block)
-				|| (survival && (block == Block.craftingTable || block == Block.furnace));
+			bool usable = (e !is null && e.kind == EntityKind.minecart && net.riding == 0) || isLever(block) || isDoor(block) || isBed(block)
+				|| (survival && (block == Block.craftingTable || block == Block.furnace || block == Block.treasureChest));
 			if (usable) {
 				use(hit, entity, id, eyes.forward);
 				waitForRelease = true; // it does not aim afterwards
@@ -883,15 +902,42 @@ struct App {
 				return;
 			}
 		}
-		if (survival && foodValue(held) > 0 && net.food < 20) {
+		if (survival && foodValue(held) > 0 && (net.food < 20 || (healingOf(held) > 0 && net.health < 20))) {
 			net.sendUseItem(held, 0, 0, 0);
 			actionCooldown = 0.8f;
+			return;
+		}
+		if (held == Item.bucket) {
+			// the ray to blocks goes through water
+			Vec3 eye = Vec3(pos.x, pos.y + playerEye, pos.z);
+			RayHit fluid = raycast(net.world, eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, reach, true);
+			if (fluid.hit && isFluid(net.world.getBlock(fluid.x, fluid.y, fluid.z))) {
+				net.sendUseItem(held, fluid.x, fluid.y, fluid.z);
+				actionCooldown = 0.4f;
+				return;
+			}
+		}
+		if (held == Block.lilyPad) {
+			// goes onto the water, which the other ray does not meet
+			Vec3 eye = Vec3(pos.x, pos.y + playerEye, pos.z);
+			RayHit fluid = raycast(net.world, eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, reach, true);
+			if (fluid.hit && net.world.getBlock(fluid.x, fluid.y, fluid.z) == Block.water) placeSelected(fluid.x, fluid.y + 1, fluid.z, dir);
+			return;
+		}
+		// (a door or bed in front of the player is used first)
+		ubyte front = hit.hit ? net.world.getBlock(hit.x, hit.y, hit.z) : 0;
+		bool usable = isLever(front) || isDoor(front) || isBed(front) || (survival && (front == Block.treasureChest || front == Block.craftingTable || front == Block.furnace));
+		if ((held == Item.bow || isArmor(held)) && !usable) {
+			// the server shoots into the direction that it knows
+			if (held == Item.bow) net.sendPosition(pos.x, pos.y, pos.z, yaw, pitch);
+			if (held == Item.bow || survival) net.sendUseItem(held, 0, 0, 0);
+			actionCooldown = held == Item.bow ? bowInterval : 0.4f;
 			return;
 		}
 		if (!hit.hit) return;
 		ubyte block = net.world.getBlock(hit.x, hit.y, hit.z);
 		bool shift = window.getKey(GLFW_KEY_LEFT_SHIFT);
-		if ((isLever(block) || isDoor(block)) && !shift) {
+		if ((isLever(block) || isDoor(block) || isBed(block) || (survival && block == Block.treasureChest)) && !shift) {
 			net.sendInteract(hit.x, hit.y, hit.z);
 			actionCooldown = 0.25f;
 		} else if (survival && (block == Block.craftingTable || block == Block.furnace) && !shift) {
@@ -899,8 +945,17 @@ struct App {
 		} else if (held == Item.minecart) {
 			if (isRail(block)) net.sendUseItem(held, hit.x, hit.y, hit.z);
 			actionCooldown = 0.4f;
+		} else if (held == Item.hoe || held == Item.seeds || held == Item.bone) {
+			net.sendUseItem(held, hit.x, hit.y, hit.z);
+			actionCooldown = 0.25f;
+		} else if (held == Item.waterBucket || held == Item.lavaBucket) {
+			if (isReplaceable(block)) net.sendUseItem(held, hit.x, hit.y, hit.z);
+			else net.sendUseItem(held, hit.px, hit.py, hit.pz);
+			actionCooldown = 0.4f;
 		} else if (isItem(held) && isBlockItem(held)) {
-			placeSelected(hit.px, hit.py, hit.pz, dir);
+			// tall grass makes room
+			if (isReplaceable(block)) placeSelected(hit.x, hit.y, hit.z, dir);
+			else placeSelected(hit.px, hit.py, hit.pz, dir);
 		}
 	}
 
@@ -910,7 +965,7 @@ struct App {
 		bool found;
 		foreach (i; 0 .. net.entityCount) {
 			RemoteEntity* e = &net.entities[i];
-			if (e.kind == EntityKind.item || e.id == net.riding) continue;
+			if (e.kind == EntityKind.item || e.kind == EntityKind.arrow || e.id == net.riding) continue;
 			const EntityType* type = &entityTypes[e.kind];
 			float[3] origin = [o.x, o.y, o.z], direction = [d.x, d.y, d.z];
 			float[3] lo = [e.x - type.radius, e.y, e.z - type.radius], hi = [e.x + type.radius, e.y + type.height, e.z + type.radius];
@@ -937,7 +992,7 @@ struct App {
 	bool blockIntersectsEntity(int bx, int by, int bz) {
 		foreach (i; 0 .. net.entityCount) {
 			RemoteEntity* e = &net.entities[i];
-			if (e.kind == EntityKind.item) continue;
+			if (e.kind == EntityKind.item || e.kind == EntityKind.arrow) continue;
 			const EntityType* type = &entityTypes[e.kind];
 			if (bx + 1 > e.x - type.radius && bx < e.x + type.radius && by + 1 > e.y && by < e.y + type.height
 					&& bz + 1 > e.z - type.radius && bz < e.z + type.radius) return true;
@@ -985,8 +1040,13 @@ struct App {
 		}
 		float speed = flying ? flySpeed : walkSpeed;
 		if (controls && window.getKey(GLFW_KEY_LEFT_CONTROL) && !(survival && net.food <= 6)) speed *= 1.6f; // sprint
-		bool swimming = !flying && isWater(pos.x, pos.y + 0.4f, pos.z);
-		if (swimming) speed *= 0.6f;
+		bool swimming = !flying && isFluid(blockAt(pos.x, pos.y + 0.4f, pos.z));
+		if (swimming) speed *= blockAt(pos.x, pos.y + 0.4f, pos.z) == Block.lava ? 0.35f : 0.6f;
+		if (!flying && (blockAt(pos.x, pos.y + 0.1f, pos.z) == Block.cobweb || blockAt(pos.x, pos.y + 1.2f, pos.z) == Block.cobweb)) {
+			speed *= 0.2f;
+			if (velocityY < -1.5f) velocityY = -1.5f;
+		}
+		bool climbing = !flying && !swimming && (isLadder(blockAt(pos.x, pos.y, pos.z)) || isLadder(blockAt(pos.x, pos.y + 0.5f, pos.z)));
 		// movement on the ground plane
 		float fx = -sinf(yaw), fz = -cosf(yaw);
 		float rx = cosf(yaw), rz = -sinf(yaw);
@@ -1015,6 +1075,13 @@ struct App {
 				velocityY = playerCollides(net.world, pos.x + dx * 4, pos.y, pos.z + dz * 4) ? jumpSpeed : 3.5f;
 			}
 			dy = velocityY * dt;
+		} else if (climbing) {
+			// up with space or by walking against the wall, shift holds on
+			bool up = controls && (window.getKey(GLFW_KEY_SPACE) || (forward > 0 && playerCollides(net.world, pos.x + fx * 0.15f, pos.y, pos.z + fz * 0.15f)));
+			if (up) velocityY = 3.2f;
+			else if (controls && window.getKey(GLFW_KEY_LEFT_SHIFT)) velocityY = 0;
+			else velocityY = velocityY < -2.5f || velocityY > 0 ? -2.5f : velocityY - gravity * 0.5f * dt;
+			dy = velocityY * dt;
 		} else {
 			if (onGround && controls && window.getKey(GLFW_KEY_SPACE)) velocityY = jumpSpeed;
 			velocityY -= gravity * dt;
@@ -1022,7 +1089,11 @@ struct App {
 			dy = velocityY * dt;
 		}
 		bool ground;
+		float before = pos.y;
 		moveWithCollision(net.world, pos.x, pos.y, pos.z, dx, dy, dz, ground);
+		// the camera follows smoothly onto a step
+		if (!flying && pos.y - before > (dy > 0 ? dy : 0) + 0.3f) stepUp += pos.y - before;
+		stepUp *= expf(-14 * dt);
 		if (!flying) {
 			onGround = ground;
 			if (ground || (dy > 0 && playerCollides(net.world, pos.x, pos.y + dy, pos.z))) velocityY = 0;
@@ -1033,8 +1104,8 @@ struct App {
 		}
 	}
 
-	bool isWater(float x, float y, float z) {
-		return net.world.getBlock(cast(int) floorf(x), cast(int) floorf(y), cast(int) floorf(z)) == Block.water;
+	ubyte blockAt(float x, float y, float z) {
+		return net.world.getBlock(cast(int) floorf(x), cast(int) floorf(y), cast(int) floorf(z));
 	}
 
 	// chunks remember the numbers of their meshes
@@ -1170,7 +1241,7 @@ struct App {
 			float ex = e.x - pos.x, ez = e.z - pos.z;
 			if (ex * ex + ez * ez > range * range) continue;
 			int sky, glow;
-			lightAt(e.x, e.y + 1, e.z, sky, glow);
+			lightAt(e.x, e.y + (e.kind == EntityKind.arrow ? 0 : 1), e.z, sky, glow);
 			if (e.kind == EntityKind.item) {
 				// floats and turns, only close by
 				if (ex * ex + ez * ez > 32 * 32) continue;
@@ -1263,7 +1334,8 @@ struct App {
 		state.input = &chatInput;
 		state.time = net.uptime;
 		state.paused = !mouseGrabbed && !inventoryOpen;
-		state.underwater = isWater(camera.pos.x, camera.pos.y, camera.pos.z);
+		state.underwater = blockAt(camera.pos.x, camera.pos.y, camera.pos.z) == Block.water;
+		state.inLava = blockAt(camera.pos.x, camera.pos.y, camera.pos.z) == Block.lava;
 		if (spawned) {
 			// the same ray that breaking and placing uses
 			RayHit hit = raycast(net.world, camera.pos.x, camera.pos.y, camera.pos.z, camera.forward.x, camera.forward.y, camera.forward.z, reach);

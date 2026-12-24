@@ -61,7 +61,7 @@ struct LightGrid {
 	private int originX, originZ; // the first cell
 	private bool placed;
 	private uint count;
-	private Vector!uint pending, near;
+	private Vector!uint pending, near, nearRow, nearColumn;
 	private size_t pendingCount;
 
 	@disable this(ref return scope LightGrid rhs);
@@ -73,6 +73,8 @@ struct LightGrid {
 		dirty.resize(gridSize * gridHeight * gridSize);
 		pending.resize(256);
 		near.resize(maxLights);
+		nearRow.resize(maxLights);
+		nearColumn.resize(maxLights);
 		foreach (i; 0 .. maxLights) {
 			lights[i] = Light.init;
 			states[i] = State.free;
@@ -180,16 +182,33 @@ struct LightGrid {
 		foreach (i; 0 .. maxLights) {
 			if (states[i] == State.used) near[n++] = cast(uint) i;
 		}
-		foreach (y; 0 .. gridHeight) {
-			foreach (z; 0 .. gridSize) {
-				foreach (x; 0 .. gridSize) {
+		// Most lights are too far away for a cell: first those that are near enough to a row of cells are looked for, then
+		// those of them that are near a column
+		foreach (z; 0 .. gridSize) {
+			size_t inRow = uint.max;
+			foreach (x; 0 .. gridSize) {
+				size_t inColumn = uint.max;
+				foreach (y; 0 .. gridHeight) {
 					uint cell = index(ox + x, y, oz + z);
 					if (dirty[cell] == 0) continue;
 					dirty[cell] = 0;
-					fill(ox + x, y, oz + z, cells[].ptr + cell * cellStride, near[0 .. n]);
+					if (inRow == uint.max) inRow = keepNear(near[0 .. n], nearRow[], 2, oz + z);
+					if (inColumn == uint.max) inColumn = keepNear(nearRow[0 .. inRow], nearColumn[], 0, ox + x);
+					fill(ox + x, y, oz + z, cells[].ptr + cell * cellStride, nearColumn[0 .. inColumn]);
 				}
 			}
 		}
+	}
+
+	// the lights that are within reach of a cell along one axis
+	private size_t keepNear(const(uint)[] from, uint[] to, int axis, int cell) {
+		float lo = cell * cellBlocks - lightRange, hi = (cell + 1) * cellBlocks + lightRange;
+		size_t n = 0;
+		foreach (slot; from) {
+			float at = lights[slot].center[axis];
+			if (at > lo && at < hi) to[n++] = slot;
+		}
+		return n;
 	}
 
 	int firstX() const { return originX; }

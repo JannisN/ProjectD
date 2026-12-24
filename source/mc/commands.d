@@ -112,6 +112,8 @@ bool itemByName(const(char)[] name, ref ubyte item) {
 	else if (same(name, "redstone")) item = Block.wireOff;
 	else if (same(name, "door")) item = Block.doorSouth;
 	else if (same(name, "piston")) item = Block.pistonUp;
+	else if (same(name, "string")) item = Item.string_;
+	else if (same(name, "bed")) item = Block.bedFootNorth;
 	else if (same(name, "stickyPiston")) item = Block.stickyPistonUp;
 	else {
 		ubyte block;

@@ -4,7 +4,7 @@ module mc.world;
 
 import functions;
 import utils;
-import mc.models : hasModel, hasCollision, selectionBounds;
+import mc.models : hasModel, hasCollision, selectionBounds, collisionBoxes;
 import core.stdc.math : floorf, fabsf;
 import core.stdc.string : memset;
 
@@ -59,12 +59,44 @@ enum Block : ubyte {
 	poweredRailOnNorthSouth, poweredRailOnEastWest, poweredRailOnUpEast, poweredRailOnUpWest, poweredRailOnUpNorth, poweredRailOnUpSouth,
 	coalOre, ironOre, redstoneOre,
 	craftingTable, furnace, // recipes that need them work close to them, see items.d
+	gravel, clay, sandstone, mossyCobblestone, stoneBricks, mossyStoneBricks, bricks, obsidian, ice,
+	lava, // not solid, hurts. Becomes obsidian next to water
+	glowstone, glass,
+	goldOre, diamondOre, ironBlock, goldBlock, diamondBlock,
+	birchWood, birchLeaves, birchPlanks, spruceWood, spruceLeaves, sprucePlanks,
+	woolWhite, woolRed, woolYellow, woolGreen, woolBlue, woolBlack,
+	bookshelf, hay, pumpkin, jackOLantern,
+	treasureChest, // full of random things (items.d) until somebody opens it
+	lantern, fence,
+	// plants: need the right ground
+	cactus, tallGrass, poppy, dandelion, cornflower, deadBush, redMushroom, brownMushroom,
+	// the name says at which side of the block the ladder hangs, same order as the doors
+	ladderNorth, ladderEast, ladderSouth, ladderWest,
+	// the lower half of a block
+	planksSlab, cobblestoneSlab, stoneBrickSlab, sandstoneSlab,
+	// the name says on which side the upper step is. Same materials as the slabs
+	planksStairsNorth, planksStairsEast, planksStairsSouth, planksStairsWest,
+	cobblestoneStairsNorth, cobblestoneStairsEast, cobblestoneStairsSouth, cobblestoneStairsWest,
+	stoneBrickStairsNorth, stoneBrickStairsEast, stoneBrickStairsSouth, stoneBrickStairsWest,
+	sandstoneStairsNorth, sandstoneStairsEast, sandstoneStairsSouth, sandstoneStairsWest,
+	farmland, // made with a hoe, wheat grows on it
+	wheatSown, wheatLow, wheatHigh, wheatRipe,
+	oakSapling, birchSapling, spruceSapling, // become trees
+	// two blocks long. The name says to which side the head points
+	bedFootNorth, bedFootEast, bedFootSouth, bedFootWest,
+	bedHeadNorth, bedHeadEast, bedHeadSouth, bedHeadWest,
+	cobweb, campfire,
+	lilyPad, // floats on water
 	count // keep last, below 200 (items.d continues there)
 }
 
 // it can be aimed at and broken
 bool isSolid(ubyte block) {
-	return block != Block.air && block != Block.water;
+	return block != Block.air && !isFluid(block);
+}
+
+bool isFluid(ubyte block) {
+	return block == Block.water || block == Block.lava;
 }
 
 // fills its whole voxel: hides the faces of its neighbours
@@ -74,16 +106,16 @@ bool isOpaqueCube(ubyte block) {
 
 // stops light completely (leaves let a little through)
 bool blocksLight(ubyte block) {
-	if (block == Block.leaves) return false;
-	return isOpaqueCube(block) || isPiston(block) || isTnt(block) || block == Block.redstoneBlock || block == Block.redstoneLampOff || block == Block.redstoneLampOn;
+	if (isLeaves(block)) return false;
+	return isOpaqueCube(block) || isSlab(block) || isStairs(block) || block == Block.farmland || block == Block.pumpkin || block == Block.jackOLantern || isPiston(block) || isTnt(block) || block == Block.redstoneBlock || block == Block.redstoneLampOff || block == Block.redstoneLampOn;
 }
 
 // light level that a block sends out, 0..15
 ubyte lightEmission(ubyte block) {
 	switch (block) {
-		case Block.lamp, Block.redstoneLampOn: return 15;
+		case Block.lamp, Block.redstoneLampOn, Block.lava, Block.glowstone, Block.jackOLantern, Block.lantern: return 15;
 		case Block.inverterOn: return 7;
-		case Block.torch: return 14;
+		case Block.torch, Block.campfire: return 14;
 		case Block.furnace: return 7;
 		default: return 0;
 	}
@@ -124,16 +156,68 @@ bool isRail(ubyte b) { return b >= Block.railNorthSouth && b <= Block.poweredRai
 bool isPoweredRail(ubyte b) { return b >= Block.poweredRailNorthSouth && b <= Block.poweredRailOnUpSouth; }
 bool railIsOn(ubyte b) { return b >= Block.poweredRailOnNorthSouth && b <= Block.poweredRailOnUpSouth; }
 
-// needs a block with collision below it
-bool needsGround(ubyte b) { return b == Block.torch || isRail(b); }
+bool isLeaves(ubyte b) { return b == Block.leaves || b == Block.birchLeaves || b == Block.spruceLeaves; }
+bool isLog(ubyte b) { return b == Block.wood || b == Block.birchWood || b == Block.spruceWood; }
+bool isPlanks(ubyte b) { return b == Block.planks || b == Block.birchPlanks || b == Block.sprucePlanks; }
+bool isWool(ubyte b) { return b >= Block.woolWhite && b <= Block.woolBlack; }
+bool isPlant(ubyte b) { return (b >= Block.cactus && b <= Block.brownMushroom) || isCrop(b) || isSapling(b) || b == Block.lilyPad; }
+bool isCrop(ubyte b) { return b >= Block.wheatSown && b <= Block.wheatRipe; }
+bool isSapling(ubyte b) { return b >= Block.oakSapling && b <= Block.spruceSapling; }
+
+bool isBed(ubyte b) { return b >= Block.bedFootNorth && b <= Block.bedHeadWest; }
+bool isBedHead(ubyte b) { return b >= Block.bedHeadNorth && b <= Block.bedHeadWest; }
+// from one half of a bed to the other one, index into sideSteps
+int bedPartner(ubyte b) { return isBedHead(b) ? (sideOf(b) + 2) & 3 : sideOf(b); }
+
+bool isLadder(ubyte b) { return b >= Block.ladderNorth && b <= Block.ladderWest; }
+bool isSlab(ubyte b) { return b >= Block.planksSlab && b <= Block.sandstoneSlab; }
+bool isStairs(ubyte b) { return b >= Block.planksStairsNorth && b <= Block.sandstoneStairsWest; }
+// of ladders, stairs and beds, 0 north, 1 east, 2 south, 3 west
+int sideOf(ubyte b) { return isLadder(b) ? b - Block.ladderNorth : isBed(b) ? (b - Block.bedFootNorth) & 3 : (b - Block.planksStairsNorth) & 3; }
+// the same block on another side
+ubyte withSide(ubyte b, int side) { return cast(ubyte) (b - sideOf(b) + side); }
+static immutable int[2][4] sideSteps = [[0, -1], [1, 0], [0, 1], [-1, 0]]; // x, z
+// the full block that slabs and stairs are made of
+ubyte wholeBlock(ubyte b) {
+	static immutable ubyte[4] whole = [Block.planks, Block.cobblestone, Block.stoneBricks, Block.sandstone];
+	return isSlab(b) ? whole[b - Block.planksSlab] : isStairs(b) ? whole[(b - Block.planksStairsNorth) / 4] : b;
+}
+
+// disappears when another block is placed there
+bool isReplaceable(ubyte b) { return !isSolid(b) || b == Block.tallGrass || b == Block.deadBush; }
+
+// breaks when the ground below goes away
+bool needsGround(ubyte b) { return b == Block.torch || isRail(b) || isPlant(b) || b == Block.campfire; }
+
+// can b, which needs ground, stand on this block
+bool carries(ubyte ground, ubyte b) {
+	bool earth = ground == Block.grass || ground == Block.dirt || ground == Block.snow || ground == Block.clay || ground == Block.farmland;
+	if (isCrop(b)) return ground == Block.farmland;
+	if (isSapling(b)) return earth;
+	if (b == Block.lilyPad) return ground == Block.water;
+	switch (b) {
+		case Block.cactus: return ground == Block.sand || ground == Block.cactus;
+		case Block.deadBush: return earth || ground == Block.sand || ground == Block.sandstone;
+		case Block.tallGrass, Block.poppy, Block.dandelion, Block.cornflower: return earth;
+		default: return hasCollision(ground) && !isSlab(ground) && !isStairs(ground) && ground != Block.cactus;
+	}
+}
 
 // drops down if there is nothing below it
-bool isFalling(ubyte b) { return b == Block.sand; }
+bool isFalling(ubyte b) { return b == Block.sand || b == Block.gravel; }
+
+// is there a wall behind the ladder
+bool ladderFits(ref World world, int x, int y, int z, ubyte ladder) {
+	int side = sideOf(ladder);
+	ubyte wall = world.getBlock(x + sideSteps[side][0], y, z + sideSteps[side][1]);
+	return isOpaqueCube(wall) && wall != Block.lava;
+}
 
 // the block after turning it by quarter turns (north to east), for rotated structures
 ubyte rotateBlock(ubyte b, int turns) {
 	if (turns == 0) return b;
 	if (isDoor(b)) return makeDoor((doorFacing(b) + turns) & 3, doorOpen(b), doorUpper(b));
+	if (isLadder(b) || isStairs(b) || isBed(b)) return withSide(b, (sideOf(b) + turns) & 3);
 	if (isPistonBlock(b)) {
 		static immutable int[4] clockwise = [2, 5, 3, 4]; // north, east, south, west
 		int facing = pistonFacing(b);
@@ -185,13 +269,65 @@ private float[3][Block.count] makeColors() {
 	c[Block.coalOre] = c[Block.ironOre] = c[Block.redstoneOre] = [0.50f, 0.50f, 0.52f];
 	c[Block.craftingTable] = [0.62f, 0.44f, 0.24f];
 	c[Block.furnace] = [0.40f, 0.40f, 0.41f];
+	c[Block.gravel] = [0.46f, 0.43f, 0.41f];
+	c[Block.clay] = [0.58f, 0.61f, 0.66f];
+	c[Block.sandstone] = [0.80f, 0.71f, 0.46f];
+	c[Block.mossyCobblestone] = [0.42f, 0.42f, 0.42f];
+	c[Block.stoneBricks] = c[Block.mossyStoneBricks] = [0.48f, 0.48f, 0.49f];
+	c[Block.bricks] = [0.58f, 0.27f, 0.20f];
+	c[Block.obsidian] = [0.07f, 0.05f, 0.11f];
+	c[Block.ice] = [0.55f, 0.74f, 0.92f];
+	c[Block.lava] = [1.00f, 0.34f, 0.05f];
+	c[Block.glowstone] = [1.00f, 0.74f, 0.36f];
+	c[Block.glass] = [0.78f, 0.88f, 0.92f];
+	c[Block.goldOre] = c[Block.diamondOre] = [0.50f, 0.50f, 0.52f];
+	c[Block.ironBlock] = [0.80f, 0.80f, 0.82f];
+	c[Block.goldBlock] = [0.95f, 0.72f, 0.18f];
+	c[Block.diamondBlock] = [0.36f, 0.84f, 0.82f];
+	c[Block.birchWood] = [0.78f, 0.76f, 0.70f];
+	c[Block.birchLeaves] = [0.30f, 0.52f, 0.16f];
+	c[Block.birchPlanks] = [0.84f, 0.74f, 0.52f];
+	c[Block.spruceWood] = [0.25f, 0.16f, 0.08f];
+	c[Block.spruceLeaves] = [0.09f, 0.29f, 0.17f];
+	c[Block.sprucePlanks] = [0.44f, 0.29f, 0.16f];
+	c[Block.woolWhite] = [0.88f, 0.88f, 0.88f];
+	c[Block.woolRed] = [0.65f, 0.08f, 0.07f];
+	c[Block.woolYellow] = [0.90f, 0.68f, 0.12f];
+	c[Block.woolGreen] = [0.16f, 0.42f, 0.12f];
+	c[Block.woolBlue] = [0.12f, 0.20f, 0.60f];
+	c[Block.woolBlack] = [0.07f, 0.07f, 0.08f];
+	c[Block.bookshelf] = [0.75f, 0.58f, 0.33f];
+	c[Block.hay] = [0.80f, 0.64f, 0.16f];
+	c[Block.pumpkin] = c[Block.jackOLantern] = [0.86f, 0.44f, 0.08f];
+	c[Block.treasureChest] = [0.52f, 0.33f, 0.13f];
+	c[Block.lantern] = [1.00f, 0.72f, 0.32f];
+	c[Block.cactus] = [0.13f, 0.42f, 0.14f];
+	c[Block.tallGrass] = [0.28f, 0.60f, 0.18f];
+	c[Block.poppy] = [0.80f, 0.08f, 0.05f];
+	c[Block.dandelion] = [0.95f, 0.80f, 0.10f];
+	c[Block.cornflower] = [0.20f, 0.32f, 0.85f];
+	c[Block.deadBush] = [0.42f, 0.28f, 0.12f];
+	c[Block.redMushroom] = [0.75f, 0.10f, 0.08f];
+	c[Block.brownMushroom] = [0.52f, 0.37f, 0.25f];
+	foreach (b; Block.planksSlab .. Block.sandstoneStairsWest + 1) c[b] = c[wholeBlock(cast(ubyte) b)];
+	c[Block.farmland] = [0.30f, 0.19f, 0.10f];
+	c[Block.wheatSown] = c[Block.wheatLow] = [0.28f, 0.60f, 0.18f];
+	c[Block.wheatHigh] = [0.55f, 0.60f, 0.20f];
+	c[Block.wheatRipe] = [0.85f, 0.68f, 0.22f];
+	c[Block.oakSapling] = c[Block.leaves];
+	c[Block.birchSapling] = c[Block.birchLeaves];
+	c[Block.spruceSapling] = c[Block.spruceLeaves];
+	foreach (b; Block.bedFootNorth .. Block.bedHeadWest + 1) c[b] = [0.70f, 0.09f, 0.08f];
+	c[Block.cobweb] = [0.82f, 0.84f, 0.86f];
+	c[Block.campfire] = [1.00f, 0.50f, 0.10f];
+	c[Block.lilyPad] = [0.12f, 0.42f, 0.12f];
 	return c;
 }
 static immutable float[3][Block.count] blockColors = makeColors();
 
 private bool[Block.count] makeEmissive() {
 	bool[Block.count] e;
-	e[Block.lamp] = e[Block.leverOn] = e[Block.wireOn] = e[Block.redstoneLampOn] = e[Block.inverterOn] = e[Block.tntFlash] = true;
+	e[Block.lamp] = e[Block.leverOn] = e[Block.wireOn] = e[Block.redstoneLampOn] = e[Block.inverterOn] = e[Block.tntFlash] = e[Block.lava] = e[Block.glowstone] = true;
 	return e;
 }
 static immutable bool[Block.count] blockEmissive = makeEmissive();
@@ -202,7 +338,7 @@ private string[Block.count] makeNames() {
 		"redstone block", "lever", "lever (on)", "redstone wire", "redstone wire (on)", "redstone lamp", "redstone lamp (on)", "inverter (on)", "inverter",
 		"water", "snow", "cobblestone"];
 	foreach (i; 0 .. 21) n[i] = simple[i];
-	foreach (b; 21 .. cast(int) Block.count) {
+	foreach (b; 21 .. cast(int) Block.gravel) {
 		ubyte u = cast(ubyte) b;
 		n[b] = isPiston(u) ? (isStickyPiston(u) ? "sticky piston" : "piston") : isPistonOn(u) ? "piston (extended)" : isPistonHead(u) ? "piston head"
 			: isDoor(u) ? (doorOpen(u) ? "door (open)" : "door") : u == Block.tnt ? "tnt" : u == Block.torch ? "torch"
@@ -210,6 +346,26 @@ private string[Block.count] makeNames() {
 			: u == Block.coalOre ? "coal ore" : u == Block.ironOre ? "iron ore" : u == Block.redstoneOre ? "redstone ore"
 			: u == Block.craftingTable ? "crafting table" : "furnace";
 	}
+	static immutable string[44] others = ["gravel", "clay", "sandstone", "mossy cobblestone", "stone bricks", "mossy stone bricks", "bricks", "obsidian", "ice",
+		"lava", "glowstone", "glass", "gold ore", "diamond ore", "iron block", "gold block", "diamond block",
+		"birch wood", "birch leaves", "birch planks", "spruce wood", "spruce leaves", "spruce planks",
+		"white wool", "red wool", "yellow wool", "green wool", "blue wool", "black wool", "bookshelf", "hay", "pumpkin", "jack o'lantern",
+		"treasure chest", "lantern", "fence", "cactus", "tall grass", "poppy", "dandelion", "cornflower", "dead bush", "red mushroom", "brown mushroom"];
+	static assert(Block.gravel + others.length == Block.ladderNorth);
+	foreach (i; 0 .. others.length) n[Block.gravel + i] = others[i];
+	foreach (b; Block.ladderNorth .. Block.ladderWest + 1) n[b] = "ladder";
+	static immutable string[4] slabs = ["wooden slab", "cobblestone slab", "stone brick slab", "sandstone slab"];
+	static immutable string[4] stairs = ["wooden stairs", "cobblestone stairs", "stone brick stairs", "sandstone stairs"];
+	foreach (i; 0 .. 4) {
+		n[Block.planksSlab + i] = slabs[i];
+		foreach (side; 0 .. 4) n[Block.planksStairsNorth + i * 4 + side] = stairs[i];
+	}
+	static immutable string[8] grown = ["farmland", "wheat (sown)", "wheat (young)", "wheat (growing)", "wheat (ripe)", "oak sapling", "birch sapling", "spruce sapling"];
+	foreach (i; 0 .. grown.length) n[Block.farmland + i] = grown[i];
+	foreach (b; Block.bedFootNorth .. Block.bedHeadWest + 1) n[b] = "bed";
+	n[Block.cobweb] = "cobweb";
+	n[Block.campfire] = "campfire";
+	n[Block.lilyPad] = "lily pad";
 	return n;
 }
 static immutable string[Block.count] blockNames = makeNames();
@@ -342,7 +498,7 @@ struct World {
 		markDirty(cx, cz);
 		// light reaches up to 15 blocks far
 		if (blocksLight(old) != blocksLight(block) || lightEmission(old) != lightEmission(block)
-				|| (old == Block.water) != (block == Block.water)) {
+				|| (old == Block.water) != (block == Block.water) || isLeaves(old) != isLeaves(block)) {
 			markNeighbours(cx, cz);
 			return true;
 		}
@@ -398,8 +554,9 @@ bool rayBox(ref const float[3] o, ref const float[3] d, ref const float[3] lo, r
 	return near <= far;
 }
 
-// voxel traversal (Amanatides & Woo), blocks with a custom model are hit where their selection box is
-RayHit raycast(ref World world, float ox, float oy, float oz, float dx, float dy, float dz, float maxDistance) {
+// voxel traversal (Amanatides & Woo), blocks with a custom model are hit where their selection box is.
+// fluids: does not go through water and lava
+RayHit raycast(ref World world, float ox, float oy, float oz, float dx, float dy, float dz, float maxDistance, bool fluids = false) {
 	RayHit result;
 	int x = cast(int) floorf(ox);
 	int y = cast(int) floorf(oy);
@@ -435,7 +592,7 @@ RayHit raycast(ref World world, float ox, float oy, float oz, float dx, float dy
 				result.distance = entry;
 				return result;
 			}
-		} else if (isSolid(block)) {
+		} else if (isSolid(block) || (fluids && isFluid(block))) {
 			result.hit = true;
 			result.x = x; result.y = y; result.z = z;
 			result.px = px; result.py = py; result.pz = pz;
@@ -471,23 +628,36 @@ bool playerCollides(ref World world, float x, float y, float z, float radius = p
 			foreach (bx; x0 .. x1 + 1) {
 				ubyte block = world.getBlock(bx, by, bz);
 				if (!hasCollision(block)) continue;
-				if (!isDoor(block)) return true;
-				// doors are thin
-				float[3] lo, hi;
-				selectionBounds(block, lo, hi);
-				if (x + radius > bx + lo[0] && x - radius < bx + hi[0] && y + height > by + lo[1] && y < by + hi[1]
-						&& z + radius > bz + lo[2] && z - radius < bz + hi[2]) return true;
+				if (!hasModel(block)) return true;
+				// doors, slabs and the like do not fill it
+				float[3][2] lo, hi;
+				foreach (i; 0 .. collisionBoxes(block, lo, hi)) {
+					if (x + radius > bx + lo[i][0] && x - radius < bx + hi[i][0] && y + height > by + lo[i][1] && y < by + hi[i][1]
+							&& z + radius > bz + lo[i][2] && z - radius < bz + hi[i][2]) return true;
+				}
 			}
 		}
 	}
 	return false;
 }
 
+enum float stepHeight = 0.501f; // what is climbed without a jump: slabs and stairs
+
 // moves axis by axis, returns true in onGround if the player stands on something
 void moveWithCollision(ref World world, ref float x, ref float y, ref float z, float dx, float dy, float dz, ref bool onGround,
 		float radius = playerRadius, float height = playerHeight) {
-	if (!playerCollides(world, x + dx, y, z, radius, height)) x += dx;
-	if (!playerCollides(world, x, y, z + dz, radius, height)) z += dz;
+	void walk(ref float place, float d, float toX, float toZ) {
+		if (d == 0) return;
+		if (!playerCollides(world, toX, y, toZ, radius, height)) {
+			place += d;
+		} else if (dy <= 0 && playerCollides(world, x, y - 0.1f, z, radius, height) && !playerCollides(world, x, y + stepHeight, z, radius, height)
+				&& !playerCollides(world, toX, y + stepHeight, toZ, radius, height)) {
+			place += d;
+			y += stepHeight;
+		}
+	}
+	walk(x, dx, x + dx, z);
+	walk(z, dz, x, z + dz);
 	onGround = false;
 	if (!playerCollides(world, x, y + dy, z, radius, height)) {
 		y += dy;

@@ -173,6 +173,8 @@ struct GameClient {
 			float turn = e.targetYaw - e.yaw;
 			e.yaw += atan2f(sinf(turn), cosf(turn)) * k;
 			float walked = sqrtf(dx * dx + dz * dz);
+			// arrows point to where they fly
+			if (e.kind == EntityKind.arrow && walked > 0.001f) e.pitch = atan2f((e.targetY - e.y) * k, walked);
 			e.phase += walked * 3.5f;
 			float wanted = walked / dt / 1.5f;
 			if (wanted > 1) wanted = 1;
