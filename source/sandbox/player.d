@@ -128,6 +128,7 @@ struct Player {
 		foreach (int i, ref b; bodies[]) {
 			if (!b.used || c.x + 0.5f < b.low.x || c.x - 0.5f > b.high.x || c.y + 0.5f < b.low.y || c.y - 0.5f > b.high.y || c.z + 0.5f < b.low.z || c.z - 0.5f > b.high.z) continue;
 			foreach (ref p; b.parts[]) {
+				if (p.material == Material.leaves) continue;
 				if (c.x + 0.5f < p.low.x || c.x - 0.5f > p.high.x || c.y + 0.5f < p.low.y || c.y - 0.5f > p.high.y || c.z + 0.5f < p.low.z || c.z - 0.5f > p.high.z) continue;
 				Vec3 n, closest;
 				float d;

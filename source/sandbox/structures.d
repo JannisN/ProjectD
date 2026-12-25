@@ -16,7 +16,7 @@ import sandbox.solver : forgetContacts;
 import sandbox.water : rebuildSpans;
 
 // water flows around a structure and no grass grows in it
-private void surroundingsChanged(Vec3 low, Vec3 high) {
+void surroundingsChanged(Vec3 low, Vec3 high) {
 	rebuildSpans(low - Vec3(0.5f, 0, 0.5f), high + Vec3(0.5f, 0, 0.5f));
 	redraw(low, high);
 }
@@ -24,7 +24,7 @@ bool insideStructure(Vec3 p) {
 	foreach (ref b; bodies[]) {
 		if (!b.used || !b.fixed || b.low.x > p.x + 0.2f || b.high.x < p.x - 0.2f || b.low.z > p.z + 0.2f || b.high.z < p.z - 0.2f || b.low.y > p.y + 0.3f || b.high.y < p.y) continue;
 		foreach (ref q; b.parts[])
-			if (q.low.x < p.x + 0.2f && q.high.x > p.x - 0.2f && q.low.z < p.z + 0.2f && q.high.z > p.z - 0.2f && q.low.y < p.y + 0.3f && q.high.y > p.y - 0.1f) return true;
+			if (q.material != Material.leaves && q.low.x < p.x + 0.2f && q.high.x > p.x - 0.2f && q.low.z < p.z + 0.2f && q.high.z > p.z - 0.2f && q.low.y < p.y + 0.3f && q.high.y > p.y - 0.1f) return true;
 	}
 	return false;
 }
@@ -72,6 +72,7 @@ private int touching(ref const Part p, ref const Part q) {
 
 bool stuckInGround(ref const Body b, ref const Part p) {
 	Vec3 c = b.toWorld(p.center);
+	if (p.shape == ShapeKind.ball) return p.material != Material.leaves && distanceAt(c) < p.half.x * 0.5f;
 	if (distanceAt(c) > min(p.half.length + 0.1f, maxDistance - 0.01f)) return false;
 	Quaternion q = b.rotation * p.rotation;
 	if (distanceAt(c) < 0.1f) return true;
@@ -387,7 +388,7 @@ Placement findPlacement(Vec3 origin, Vec3 direction, float range, int piece, Mat
 	int total = 0;
 	foreach (int i, ref b; bodies[]) {
 		if (!b.used) continue;
-		total += b.parts.length;
+		if (b.built) total += b.parts.length;
 		if ((b.position - center).length > b.radius + radius) continue;
 		foreach (ref p; b.parts[]) {
 			Vec3 pc = b.toWorld(p.center);

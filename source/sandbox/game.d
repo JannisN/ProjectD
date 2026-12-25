@@ -12,6 +12,7 @@ import sandbox.terrain;
 import sandbox.water;
 import sandbox.effects;
 import sandbox.simulation;
+import sandbox.trees;
 import sandbox.player;
 import sandbox.hud;
 import sandbox.renderer : Scene, Camera, Instance3D, Sprite;
@@ -93,6 +94,7 @@ struct Game {
 	void restart() {
 		createWorld();
 		foreach (i; 0 .. 60) step(); // the brook begins to flow
+		plantTrees();
 		player = Player.init;
 		player.position = Vec3(spawnPlace.x, heightAt(spawnPlace.x, spawnPlace.z) + 0.05f, spawnPlace.z);
 		player.lastPosition = player.position;
@@ -127,6 +129,7 @@ struct Game {
 			return;
 		}
 		useTool(input);
+		waterFocus = player.position;
 		step();
 		foreach (ref b; blasts[]) {
 			Vec3 o = player.position + Vec3(0, 1, 0) - b.position;
@@ -306,7 +309,7 @@ struct Game {
 	}
 
 	// t: how much of the time to the next step has passed
-	void describe(ref Scene scene, ref Hud hud, float t, float framesPerSecond, uint triangles) {
+	void describe(ref Scene scene, ref Hud hud, float t, float framesPerSecond, uint triangles, float gpuMilliseconds, float scale) {
 		scene.clear();
 		Camera* c = &scene.camera;
 		c.position = player.eye(t);
@@ -315,7 +318,6 @@ struct Game {
 		c.up = cross(c.right, c.forward);
 		c.tanHalfFov = 0.68f;
 		scene.sun = normalize(Vec3(0.55f, 0.62f, 0.42f));
-		scene.moisture = moisture[];
 		scene.seaLevel = seaLevel;
 		scene.time = time + t * timeStep;
 		WaterState w = waterAt(c.position);
@@ -334,7 +336,38 @@ struct Game {
 				color = color * (0.88f + (h & 31) * 0.008f);
 				if (b.fuse >= 0 && (cast(int)(b.fuse * 8) & 1)) color = Vec3(1, 0.25f, 0.1f);
 				if (i == grab.index) color = color * 1.35f;
-				scene.solid[p.shape].put(instanceOf(position + rotation.rotate(p.center - b.middle), rotation * p.rotation, p.shape, p.half, color));
+				Vec3 at = position + rotation.rotate(p.center - b.middle);
+				if (p.material == Material.leaves) {
+					float away = (at - c.position).length - p.half.x;
+					Instance3D leaves = instanceOf(at, rotation * p.rotation, p.shape, p.half, color, (h & 1023) / 1023.0f);
+					scene.leaves[away < 16 ? 0 : away < 40 ? 1 : 2].put(leaves);
+					// a branch that leads there
+					Vec3 foot = p.center * 1.0f;
+					foreach (ref q; b.parts[]) if (q.material == Material.bark) {
+						Vec3 upper = q.center + Vec3(0, q.half.y, 0);
+						if (upper.y < p.center.y - 0.2f) foot = upper;
+					}
+					Vec3 along = rotation.rotate(p.center - foot) * 0.5f;
+					if (away < 40 && along.lengthSquared > 0.02f) {
+						Vec3 side = anyPerpendicular(normalize(along)), other = cross(side, normalize(along));
+						float r = 0.065f * p.half.x;
+						scene.trunks.put(Instance3D(at - along, side * r, along, other * r, materials[Material.bark].color * 0.9f, 2 + Material.bark));
+						// and thinner ones from there into the ball
+						if (away < 25) foreach (j; 0 .. 5) {
+							float turn = j * 2.4f + (h & 63) * 0.1f, high = -0.25f + 0.3f * j;
+							Vec3 to = at + rotation.rotate(normalize(Vec3(cosf(turn), high, sinf(turn)))) * (p.half.x * 0.78f);
+							Vec3 from = at + along * (-0.75f + 0.3f * j), half = (to - from) * 0.5f;
+							Vec3 one = anyPerpendicular(normalize(half)), two = cross(one, normalize(half));
+							scene.trunks.put(Instance3D((from + to) * 0.5f, one * (r * 0.42f), half, two * (r * 0.42f), materials[Material.bark].color * 0.9f, 2 + Material.bark));
+						}
+					}
+					continue;
+				}
+				if (p.material == Material.bark) {
+					scene.trunks.put(instanceOf(at, rotation * p.rotation, p.shape, p.half, color, 2 + Material.bark + (p.center.y - floor(p.center.y)) * 0.499f));
+					continue;
+				}
+				scene.solid[p.shape].put(instanceOf(position + rotation.rotate(p.center - b.middle), rotation * p.rotation, p.shape, p.half, color, 2 + p.material + (h >> 5 & 63) / 128.0f));
 			}
 		}
 		foreach (ref p; particles[]) {
@@ -359,7 +392,7 @@ struct Game {
 			Vec3 at = c.position + c.forward * lookDistance;
 			scene.ghosts[ShapeKind.ball].put(Instance3D(at, Vec3(brush, 0, 0), Vec3(0, brush, 0), Vec3(0, 0, brush), Vec3(1, 1, 1), 0.10f));
 		}
-		drawHud(hud, underWater, framesPerSecond, triangles);
+		drawHud(hud, underWater, framesPerSecond, triangles, gpuMilliseconds, scale);
 		scene.hud = hud.vertices[];
 	}
 
@@ -375,7 +408,7 @@ struct Game {
 		}
 	}
 
-	private void drawHud(ref Hud hud, bool underWater, float framesPerSecond, uint triangles) {
+	private void drawHud(ref Hud hud, bool underWater, float framesPerSecond, uint triangles, float gpuMilliseconds, float scale) {
 		float p = hud.p, w = hud.width, h = hud.height;
 		char[256] buffer;
 		if (underWater) hud.rect(0, 0, w, h, Vec3(0.02f, 0.16f, 0.22f), 0.12f);
@@ -426,7 +459,7 @@ struct Game {
 				awake += b.moving;
 				parts += b.parts.length;
 			}
-			line(format(buffer, "%.0f fps   %u triangles", framesPerSecond, triangles));
+			line(format(buffer, "%.0f fps   %u triangles   graphics %.1f ms at %.0f%% size", framesPerSecond, triangles, gpuMilliseconds, scale * 100));
 			line(format(buffer, "%d bodies (%d awake)   %d parts   %d contacts", count, awake, parts, contacts.length));
 			line(format(buffer, "simulation %.1f ms   water %.0f m3   erosion %s", simulationTime, totalWater(), erosion ? "on".ptr : "off".ptr));
 			line(format(buffer, "%.1f %.1f %.1f", player.position.x, player.position.y, player.position.z));

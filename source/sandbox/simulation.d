@@ -12,6 +12,7 @@ import sandbox.terrain;
 import sandbox.water;
 import sandbox.effects;
 import sandbox.landslide;
+import sandbox.trees;
 
 enum float timeStep = 1.0f / 60;
 __gshared bool erosion = true;
@@ -66,6 +67,7 @@ void step() {
 		// lost in the ocean
 		if (!b.fixed && (b.position.y < -10 || b.position.x < -60 || b.position.z < -60 || b.position.x > worldX + 60 || b.position.z > worldZ + 60)) removeBody(i);
 	}
+	dropLeaves();
 	stepWater(dt);
 	if (erosion) erode(dt, 8);
 	stepParticles(dt);
@@ -109,8 +111,10 @@ private void applyWater(ref Body b, float dt) {
 		b.wasWet = false;
 		return;
 	}
+	int finest = (b.position - waterFocus).lengthSquared > farAway * farAway ? 2 : 5;
 	foreach (ref p; b.parts[]) {
-		int count(float half) { return clamp(cast(int)(half * 2 / 0.6f + 0.5f), half < 0.15f ? 1 : 2, 5); }
+		if (p.material == Material.leaves) continue; // the water runs through
+		int count(float half) { return clamp(cast(int)(half * 2 / 0.6f + 0.5f), half < 0.15f ? 1 : 2, finest); }
 		int nx = count(p.half.x), ny = count(p.half.y), nz = count(p.half.z);
 		float volume = p.volume / (nx * ny * nz);
 		float height = max((p.high.y - p.low.y) / max(nx, max(ny, nz)), 0.05f);

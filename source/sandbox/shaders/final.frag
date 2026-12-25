@@ -2,37 +2,48 @@
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 
-// from light to the colors of the screen, and smooth edges (after "FXAA" by Timothy Lottes)
+// from light to the colors of the screen
 
-layout(set = 0, binding = 5) uniform sampler2D picture;
+layout(set = 0, binding = 13) uniform sampler2D picture; // from temporal.frag
+layout(set = 0, binding = 7) uniform sampler2D glow; // the picture in smaller and smaller sizes
+layout(location = 0) flat in float exposure;
 layout(location = 0) out vec4 outColor;
 
-vec3 display(vec2 uv) {
-	vec3 c = textureLod(picture, uv, 0.0).rgb * 0.80;
-	// a filmic curve (Krzysztof Narkowicz)
-	c = clamp(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
-	return pow(c, vec3(1.0 / 2.2));
+// light that is scattered in the lens: all sizes together, four samples hide the pixels of the small ones
+vec3 scattered(vec2 uv) {
+	vec3 sum = vec3(0.0);
+	for (int i = 1; i < 6; i++) {
+		vec2 o = exp2(float(i)) / frame.screen.xy;
+		for (int k = 0; k < 4; k++) {
+			vec2 q = clamp(uv + o * (vec2(k & 1, k >> 1) * 2.0 - 1.0), o, 1.0 - o);
+			sum += min(textureLod(glow, q * frame.water.zw, float(i)).rgb, vec3(12.0));
+		}
+	}
+	return sum / 20.0;
 }
-float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+// the curve of the film industry ("ACES", fitted by Stephen Hill)
+vec3 film(vec3 c) {
+	const mat3 to = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
+	const mat3 from = mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
+	c = to * c;
+	c = (c * (c + 0.0245786) - 0.000090537) / (c * (0.983729 * c + 0.4329510) + 0.238081);
+	return clamp(from * c, 0.0, 1.0);
+}
+vec3 at(vec2 uv) { return textureLod(picture, inImage(uv), 0.0).rgb; }
 
 void main() {
-	vec2 size = 1.0 / frame.screen.xy, uv = gl_FragCoord.xy * size;
-	vec3 middle = display(uv);
-	float m = luma(middle);
-	float a = luma(display(uv + vec2(-0.5, -0.5) * size)), b = luma(display(uv + vec2(0.5, -0.5) * size));
-	float c = luma(display(uv + vec2(-0.5, 0.5) * size)), d = luma(display(uv + vec2(0.5, 0.5) * size));
-	float low = min(m, min(min(a, b), min(c, d))), high = max(m, max(max(a, b), max(c, d)));
-	vec3 color = middle;
-	if (high - low > max(0.04, high * 0.10)) {
-		vec2 along = vec2(-((a + b) - (c + d)), (a + c) - (b + d));
-		float scale = 1.0 / (min(abs(along.x), abs(along.y)) + max((a + b + c + d) * 0.03, 0.008));
-		along = clamp(along * scale, -8.0, 8.0) * size;
-		vec3 near = 0.5 * (display(uv - along / 6.0) + display(uv + along / 6.0));
-		vec3 wide = near * 0.5 + 0.25 * (display(uv - along * 0.5) + display(uv + along * 0.5));
-		float l = luma(wide);
-		color = l < low || l > high ? near : wide;
-	}
+	vec2 uv = gl_FragCoord.xy / vec2(textureSize(picture, 0)), size = 1.0 / frame.screen.xy;
+	vec3 c = at(uv);
+	// a bit sharper, but no borders brighter or darker than what is there
+	vec3 a = at(uv + vec2(size.x, 0.0)), b = at(uv - vec2(size.x, 0.0)), d = at(uv + vec2(0.0, size.y)), e = at(uv - vec2(0.0, size.y));
+	vec3 low = min(c, min(min(a, b), min(d, e))), high = max(c, max(max(a, b), max(d, e)));
+	c = clamp(c + (c * 4.0 - a - b - d - e) * 0.16, low, high);
+	vec3 wide = scattered(uv);
+	c = mix(c, wide, 0.035) + max(wide - 1.2, 0.0) * 0.06;
 	vec2 q = uv - 0.5;
-	color *= 1.0 - 0.35 * dot(q, q);
-	outColor = vec4(color, 1.0);
+	c *= exposure * (1.0 - 0.45 * dot(q, q));
+	c = film(c * 1.25);
+	c = mix(12.92 * c, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+	// (hides the steps between the 256 shades)
+	outColor = vec4(c + (hash(vec3(gl_FragCoord.xy, fract(frame.camera.w))) - 0.5) / 255.0, 1.0);
 }

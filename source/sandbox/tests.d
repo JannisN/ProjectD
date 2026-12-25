@@ -9,12 +9,14 @@ import sandbox.bodies;
 import sandbox.solver;
 import sandbox.structures;
 import sandbox.terrain;
+import sandbox.display;
 import sandbox.water;
 import sandbox.effects;
 import sandbox.simulation;
 import sandbox.player;
 import sandbox.save;
 import sandbox.landslide;
+import sandbox.trees;
 import core.stdc.stdio : printf;
 import core.stdc.time : clock, CLOCKS_PER_SEC;
 
@@ -139,10 +141,15 @@ void waterTests() {
 	// a tunnel below the surface
 	foreach (i; 0 .. 24) carve(Vec3(60 + i * 0.75f, 17.2f, 55), 1.0f);
 	check(distanceAt(Vec3(69, 19.5f, 55)) < 0, "the canal is a tunnel");
-	run(60);
+	run(80);
 	float a = waterAt(Vec3(56, 17.8f, 56)).level, b = waterAt(Vec3(79, 17, 55)).level;
 	check(b > 16 && a < 18.8f, "water flows through a tunnel", b);
 	check(abs(a - b) < 0.2f || a < 17, "until the levels are equal", a - b);
+	Mesh m;
+	meshWater(m);
+	int bad = 0;
+	foreach (ref v; m.vertices[]) bad += v.normal.y < -0.01f || v.position.y > 20;
+	check(m.indices.length > 100 && bad == 0, "the water in the tunnel has a surface", m.indices.length / 3);
 	check(abs(totalWater() / full - 1) < 0.01f, "nothing is lost", totalWater() / full);
 }
 
@@ -264,9 +271,53 @@ void placementTest() {
 	check(!p.visible, "nothing in the sky");
 }
 
+// the picture of the ground follows the simulation smoothly
+void displayTest() {
+	createWorld();
+	showAll();
+	meshDirty[] = 0;
+	Mesh m;
+	Vec3 at = spawnPlace;
+	at.y = heightAt(at.x, at.z);
+	enum size_t nodes = cast(size_t)sizeX * sizeY * sizeZ;
+	float* before = cast(float*)malloc(nodes * float.sizeof);
+	carve(at, 2.5f);
+	float jump = 0;
+	double follow = 0, mesh = 0, slowest = 0;
+	int frames = 0, meshed = 0;
+	bool busy = true;
+	while (busy && frames < 200) {
+		memcpy(before, shown, nodes * float.sizeof);
+		double t = now();
+		followTerrain(1 / 60.0f);
+		double u = now();
+		busy = false;
+		foreach (c; 0 .. chunkCount) if (meshDirty[c]) {
+			meshChunk(c, m, meshDirty[c] == 2);
+			meshDirty[c] = 0;
+			meshed++;
+			busy = true;
+		}
+		double v = now();
+		follow += u - t;
+		mesh += v - u;
+		slowest = max(slowest, v - t);
+		foreach (i; 0 .. nodes) jump = max(jump, abs(shown[i] - before[i]));
+		frames++;
+	}
+	printf("       %d frames, %.1f chunks each, follow %.2f ms, mesh %.2f ms, slowest %.2f ms\n", frames, cast(float)meshed / frames, follow * 1000 / frames, mesh * 1000 / frames, slowest * 1000);
+	check(frames > 10 && frames < 60, "a hole grows within a second", frames);
+	check(jump < 0.9f, "nothing jumps", jump);
+	size_t different = 0;
+	foreach (i; 0 .. nodes) different += shown[i] != field[i];
+	check(different == 0, "in the end the ground is shown as it is", different);
+	free(before);
+}
+
 void meshTest() {
 	createWorld();
 	Mesh m;
+	showAll();
 	double t = now();
 	int triangles = 0, bad = 0;
 	foreach (c; 0 .. chunkCount) {
@@ -280,12 +331,34 @@ void meshTest() {
 	}
 	printf("       %d triangles, %.2f ms per chunk\n", triangles, (now() - t) * 1000 / chunkCount);
 	check(bad < triangles / 1000, "triangles face outwards", bad);
+	__gshared List!WaterPatch patches;
+	run(0.1f);
+	Vec3 eye = Vec3(52, 18, 66);
 	t = now();
-	meshWater(m);
-	printf("       water: %d triangles, %.2f ms\n", m.indices.length / 3, (now() - t) * 1000);
+	waterPatches(patches, eye, (Vec3 center, float radius) => true);
+	printf("       water: %d patches, %.2f ms\n", patches.length, (now() - t) * 1000);
+	// the ocean around the world has no gaps, small cells are only near
+	float area = 0;
 	bad = 0;
-	foreach (ref v; m.vertices[]) if (v.normal.y < -0.01f) bad++;
-	check(m.indices.length > 1000 && bad == 0, "water faces up", bad);
+	foreach (ref p; patches[]) {
+		float size = p.cell * patchCells;
+		if (p.outside > 0) area += size * size / (128 * 128);
+		float dx = max(max(p.x - eye.x, eye.x - p.x - size), 0), dz = max(max(p.z - eye.z, eye.z - p.z - size), 0);
+		if (sqrt(dx * dx + dz * dz) > 80 * p.cell + 1.5f * size && p.cell < 0.4f) bad++;
+		// surface.vert moves the points of larger cells from 80 % of this distance on
+		if (sqrt(dx * dx + dz * dz) < 40 * p.cell && p.cell > 0.13f) bad++;
+	}
+	check(abs(area - 224) < 0.01f, "patches cover the ocean", area);
+	check(bad == 0, "the cells grow with the distance", bad);
+	bad = 0;
+	foreach (z; 1 .. sizeZ - 1) foreach (x; 1 .. sizeX - 1) {
+		int c = z * sizeX + x;
+		if (moisture[c].level > -50) {
+			if (moisture[c].surface != moisture[c].level) bad++;
+			foreach (o; [c - 1, c + 1, c - sizeX, c + sizeX]) if (moisture[o].surface < -50) bad++;
+		} else if (moisture[c].surface > moisture[c].bottom) bad++;
+	}
+	check(bad == 0, "the surface goes on behind the shore, below the ground", bad);
 }
 
 void islandTest() {
@@ -519,16 +592,111 @@ void landslideTest() {
 	check(abs(groundVolume() - all) < 30, "and loses nothing", groundVolume() - all);
 }
 
+void treeTest() {
+	flatWorld();
+	int tree = plantTree(Vec3(50, 20.1f, 50), 1), other = plantTree(Vec3(70, 20.1f, 70), 1);
+	int parts = bodies[tree].parts.length;
+	run(3);
+	check(bodies[tree].used && bodies[tree].fixed && bodies[tree].parts.length == parts, "a tree stands", bodies[tree].parts.length);
+	float top = bodies[tree].high.y;
+	carve(Vec3(50.4f, 19.7f, 50.2f), 1.6f);
+	run(8);
+	float high = 0;
+	bool fell = !bodies[tree].fixed;
+	foreach (ref b; bodies[]) if (b.used && b.position.x < 60) high = max(high, b.high.y);
+	check(fell && high < top - 2, "and falls without ground", high - top);
+	check(bodies[other].fixed, "the other one still stands");
+	explode(Vec3(70.8f, 21, 70), 7);
+	run(0.1f);
+	int leaves = 0, logs = 0;
+	foreach (int i, ref b; bodies[]) {
+		if (!b.used || b.fixed) continue;
+		bool wood = false;
+		foreach (ref p; b.parts[]) wood |= p.material == Material.bark;
+		if (!wood) leaves++;
+		else if (b.position.x > 60) logs++;
+	}
+	check(leaves == 0, "leaves without a branch scatter", leaves);
+	check(logs > 0, "an explosion breaks a tree", logs);
+	// the island
+	createWorld();
+	run(1);
+	double t = now();
+	plantTrees();
+	printf("       planted in %.0f ms\n", (now() - t) * 1000);
+	int count = 0, stand = 0, wet = 0;
+	foreach (ref b; bodies[]) count += b.used;
+	t = now();
+	run(4);
+	printf("       %.2f ms per step\n", (now() - t) * 1000 / 240);
+	foreach (ref b; bodies[]) if (b.used) {
+		stand += b.fixed;
+		Vec3 foot = b.toWorld(Vec3(0, 0, 0));
+		wet += waterAt(foot + Vec3(0, 0.1f, 0)).wet;
+	}
+	check(count > 80 && stand == count, "trees stand all over the island", stand);
+	check(wet == 0, "on dry ground", wet);
+}
+
+// calm water sleeps
+void sleepTest() {
+	flatWorld();
+	erosion = false;
+	foreach (i; 0 .. 9) foreach (j; 0 .. 5) carve(Vec3(40 + i * 1.5f, 18.5f, 46 + j * 1.5f), 2);
+	run(4);
+	// a wave runs through the basin
+	addWater(Vec3(42, 18, 49), 2, 40);
+	run(3);
+	double volume = totalWater();
+	check(volume > 39.5f, "nothing is lost", volume);
+	run(75);
+	check(awakeWaterTiles() == 0, "calm water sleeps", awakeWaterTiles());
+	check(abs(totalWater() - volume) < 0.5f, "and stays", totalWater() - volume);
+	float level = waterAt(Vec3(50, 18, 49)).level;
+	double asleep = totalWater();
+	run(5);
+	check(abs(totalWater() - asleep) < 0.02f, "without any change", totalWater() - asleep);
+	addWater(Vec3(42, 18, 49), 1, 10);
+	run(30);
+	float a = waterAt(Vec3(42, 18, 49)).level, b = waterAt(Vec3(51, 18, 49)).level;
+	check(b > level + 0.05f && abs(a - b) < 0.03f, "new water wakes it up", b - level);
+	erosion = true;
+}
+
+// no waves out of nothing, wherever the player is
+void calmTest() {
+	createWorld();
+	float lake = 0, sea = 0;
+	foreach (i; 0 .. 2400) {
+		if (i % 600 == 0) waterFocus = Vec3(i / 600 * 35.0f + 15, 20, 110 - i / 600 * 30.0f);
+		step();
+		if (i % 10 == 0) foreach (z; 0 .. sizeZ / 2) foreach (x; 0 .. sizeX / 2) {
+			Span* s = &spans[z * 2 * sizeX + x * 2];
+			if (s.depth < 2) continue;
+			float level = s.bottom + s.depth;
+			if (level > 14) lake = max(lake, abs(level - lakeLevel));
+			else sea = max(sea, abs(level - seaLevel));
+		}
+	}
+	check(lake < 0.08f, "the lake is calm", lake);
+	check(sea < 0.08f, "the sea too, except for its swell", sea);
+	waterFocus = Vec3(worldX / 2, 0, worldZ / 2);
+}
+
 void timing() {
 	createWorld();
 	run(5);
 	Mesh m;
 	double t = now();
-	foreach (i; 0 .. 100) meshWater(m);
-	printf("meshWater %.2f ms\n", (now() - t) * 10);
+	__gshared List!WaterPatch patches;
+	foreach (i; 0 .. 100) {
+		meshWater(m);
+		waterPatches(patches, Vec3(60, 20, 60), (Vec3 center, float radius) => true);
+	}
+	printf("surface of the water %.2f ms\n", (now() - t) * 10);
 	t = now();
 	foreach (i; 0 .. 200) stepWater(timeStep);
-	printf("stepWater %.2f ms\n", (now() - t) * 5);
+	printf("stepWater %.2f ms, %d tiles awake\n", (now() - t) * 5, awakeWaterTiles());
 	t = now();
 	foreach (i; 0 .. 200) step();
 	printf("step %.2f ms\n", (now() - t) * 5);
@@ -549,11 +717,15 @@ extern(C) int _Dmain(string[] args) {
 	if (wanted("structures")) structureTests();
 	if (wanted("placement")) placementTest();
 	if (wanted("mesh")) meshTest();
+	if (wanted("display")) displayTest();
 	if (wanted("player")) playerTest();
 	if (wanted("save")) saveTest();
 	if (wanted("island")) islandTest();
 	if (wanted("erosion")) erosionTest();
 	if (wanted("landslide")) landslideTest();
+	if (wanted("trees")) treeTest();
+	if (wanted("sleep")) sleepTest();
+	if (wanted("calm")) calmTest();
 	if (only !is null && wanted("timing")) timing();
 	printf(failed ? "%d checks failed\n" : "all checks passed\n", failed);
 	return failed != 0;

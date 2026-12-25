@@ -6,13 +6,20 @@ layout(set = 0, binding = 0, std140) uniform Frame {
 	vec4 camera; // w: time
 	vec4 sun; // w: distance of the fog
 	vec4 right, up, forward; // of the camera, scaled to the borders of the picture
-	vec4 screen; // width, height, near, far
-	vec4 water; // x: 1 = the camera is under water, y: level of the sea
+	vec4 screen; // width, height (of that part), near, far
+	vec4 water; // x: 1 = the camera is under water, y: level of the sea, zw: part of the images that is drawn into
+	mat4 before; // viewProjection of the last picture
+	vec4 past; // xy: like water.zw, but of the last picture, z: 1 = there is one
 } frame;
 
 const vec3 sunLight = vec3(3.3, 2.9, 2.35);
 const float worldSize = 127.5, voxel = 0.5;
 const int columns = 256;
+
+// from 0 .. 1 in the picture to 0 .. 1 in an image
+vec2 inImage(vec2 uv) { return clamp(uv, vec2(0.0), 1.0 - 0.6 / frame.screen.xy) * frame.water.zw; }
+// distance along the direction of the camera
+float distanceOf(float depth) { return frame.screen.z * frame.screen.w / ((frame.screen.w - frame.screen.z) * depth + frame.screen.z); }
 
 // ---- noise ----
 
@@ -43,6 +50,21 @@ vec3 skyGradient(vec3 d) {
 vec3 skyColor(vec3 d) {
 	float s = max(dot(d, frame.sun.xyz), 0.0);
 	return skyGradient(d) + vec3(1.0, 0.85, 0.6) * pow(s, 1500.0) * 40.0;
+}
+// how much of the sky is covered above a point, at the height of the clouds (sky.frag)
+const float cloudBottom = 900.0, cloudTop = 1650.0;
+float cloudCover(vec2 p) {
+	p += frame.camera.w * vec2(9.0, 4.0);
+	return noise(vec3(p * 0.00042, 1.5)) * 0.65 + noise(vec3(p * 0.0011, 7.5)) * 0.35;
+}
+// the sky with simple clouds, for mirrors
+vec3 skyMirror(vec3 d) {
+	vec3 sky = skyGradient(d);
+	if (d.y < 0.03) return sky;
+	vec2 p = d.xz / d.y * (cloudBottom + 150.0);
+	float ragged = 0.12 * abs(noised(vec3(p * 0.0042, 3.0)).x) + 0.06 * abs(noised(vec3(p * 0.0095, 5.0)).x);
+	float c = smoothstep(0.53, 0.64, cloudCover(p) - ragged + 0.06) * smoothstep(0.03, 0.16, d.y);
+	return mix(sky, vec3(0.86, 0.88, 0.92) + vec3(0.9, 0.75, 0.5) * pow(max(dot(d, frame.sun.xyz), 0.0), 8.0), c * 0.8);
 }
 const vec3 waterFog = vec3(0.015, 0.10, 0.12);
 vec3 fog(vec3 color, vec3 position) {

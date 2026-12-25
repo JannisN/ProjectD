@@ -2,7 +2,7 @@ module sandbox.terrain;
 
 // The terrain is a field of signed distances (meters, negative = inside the ground) on a regular grid, so it can have
 // tunnels and overhangs. Tools, explosions, impacts and flowing water change it. The surface is meshed chunk by chunk
-// with "surface nets": one vertex per cell that the surface goes through.
+// for the picture in display.d.
 // x and z go along the ground, y is up. The nodes of a vertical column are neighbours in memory.
 
 import object;
@@ -571,103 +571,4 @@ __gshared bool function(Vec3) isCovered;
 void redraw(Vec3 low, Vec3 high) {
 	NodeBox b = NodeBox(cast(int)(low.x / voxel), cast(int)(low.y / voxel), cast(int)(low.z / voxel), cast(int)(high.x / voxel) + 1, cast(int)(high.y / voxel) + 1, cast(int)(high.z / voxel) + 1);
 	markChunks(b);
-}
-
-// How much light from the sky reaches a point of the surface: near things from the distances, far ones with some rays
-private float openness(Vec3 p, Vec3 n) {
-	float near = 1;
-	static immutable float[3] at = [0.4f, 0.9f, 1.8f];
-	foreach (d; at) near -= max(0, d - max(distanceAt(p + n * d), 0)) / d * 0.3f;
-	static immutable Vec3[5] rays = [Vec3(0, 1, 0), Vec3(0.7f, 0.7f, 0.1f), Vec3(-0.7f, 0.7f, -0.1f), Vec3(-0.1f, 0.7f, 0.7f), Vec3(0.1f, 0.7f, -0.7f)];
-	Vec3 start = p + n * 0.5f;
-	float open = 0;
-	foreach (r; rays) {
-		float t = 0.4f;
-		bool free = true;
-		foreach (i; 0 .. 7) {
-			if (distanceAt(start + r * t) < 0) { free = false; break; }
-			t *= 1.65f;
-		}
-		open += free ? 0.2f : 0;
-	}
-	return max(near, 0.15f) * (0.12f + 0.88f * open);
-}
-
-private enum int around = chunkSize + 1; // with the cells of the neighbours at the lower side
-private __gshared int[around * around * around] vertexOf;
-
-void meshChunk(int chunk, ref Mesh mesh) {
-	mesh.clear();
-	scope(exit) {
-		uint seed = 1;
-		foreach_reverse (i; 1 .. mesh.tufts.length) {
-			seed = seed * 1_664_525 + 1_013_904_223;
-			int j = (seed >> 8) % (i + 1);
-			Tuft s = mesh.tufts[i];
-			mesh.tufts[i] = mesh.tufts[j];
-			mesh.tufts[j] = s;
-		}
-	}
-	int x0 = chunk % chunksX * chunkSize, y0 = chunk / chunksX % chunksY * chunkSize, z0 = chunk / (chunksX * chunksY) * chunkSize;
-	enum int right = sizeY, back = sizeY * sizeX;
-	static immutable int[8] corner = [0, 1, right, right + 1, back, back + 1, back + right, back + right + 1];
-	static immutable ubyte[2][12] edges = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
-	static immutable Vec3[8] offset = [Vec3(0, 0, 0), Vec3(0, 1, 0), Vec3(1, 0, 0), Vec3(1, 1, 0), Vec3(0, 0, 1), Vec3(0, 1, 1), Vec3(1, 0, 1), Vec3(1, 1, 1)];
-	int slot(int x, int y, int z) { return ((z - z0 + 1) * around + x - x0 + 1) * around + y - y0 + 1; }
-
-	// vertices, also of the neighbouring cells that the quads of this chunk need
-	foreach (z; max(z0 - 1, 0) .. min(z0 + chunkSize, sizeZ - 1)) foreach (x; max(x0 - 1, 0) .. min(x0 + chunkSize, sizeX - 1)) {
-		foreach (y; max(y0 - 1, 0) .. min(y0 + chunkSize, sizeY - 1)) {
-			const(float)* f = field + nodeIndex(x, y, z);
-			uint mask = 0;
-			static foreach (i; 0 .. 8) mask |= (f[corner[i]] < 0) << i;
-			if (mask == 0 || mask == 255) continue;
-			Vec3 sum;
-			int[4] kinds = 0;
-			int count = 0, solid = 0;
-			foreach (ref e; edges) {
-				if (((mask >> e[0]) & 1) == ((mask >> e[1]) & 1)) continue;
-				float a = f[corner[e[0]]], b = f[corner[e[1]]];
-				sum += mix(offset[e[0]], offset[e[1]], a / (a - b));
-				count++;
-			}
-			const(ubyte)* g = ground + nodeIndex(x, y, z);
-			foreach (i; 0 .. 8) {
-				if (!(mask >> i & 1)) continue;
-				kinds[g[corner[i]]]++;
-				solid++;
-			}
-			Vec3 p = (Vec3(x, y, z) + sum * (1.0f / count)) * voxel;
-			vertexOf[slot(x, y, z)] = mesh.vertices.length;
-			Vec3 n = normalAt(p);
-			float light = openness(p, n);
-			uint weight(int k) { return cast(uint)(kinds[k] * 255 / solid) << (8 * k); }
-			mesh.vertices.put(Vertex(p, n * light, weight(0) | weight(1) | weight(2) | weight(3)));
-			if (kinds[Ground.grass] * 3 >= solid * 2 && n.y > 0.72f && x >= x0 && y >= y0 && z >= z0 && (isCovered is null || !isCovered(p))) {
-				foreach (i; 0 .. 5) {
-					float ox = hash(x, z, 501 + i) * 0.27f, oz = hash(x, z, 551 + i) * 0.27f;
-					uint random = cast(uint)(hash(x, z, 601 + i) * 8_388_607 + 8_388_608);
-					mesh.tufts.put(Tuft(p + Vec3(ox, -(n.x * ox + n.z * oz) / n.y - 0.02f, oz), cast(uint)(light * 255) | random << 8));
-				}
-			}
-		}
-	}
-	void quad(int a, int b, int c, int d, bool flip) {
-		if (flip) { int t = b; b = d; d = t; }
-		mesh.indices.put(a); mesh.indices.put(b); mesh.indices.put(c);
-		mesh.indices.put(a); mesh.indices.put(c); mesh.indices.put(d);
-	}
-	// a quad for every edge of the grid that goes through the surface
-	foreach (z; z0 .. min(z0 + chunkSize, sizeZ - 1)) foreach (x; x0 .. min(x0 + chunkSize, sizeX - 1)) {
-		foreach (y; y0 .. min(y0 + chunkSize, sizeY - 1)) {
-			const(float)* f = field + nodeIndex(x, y, z);
-			bool inside = f[0] < 0;
-			if ((f[1] < 0) != inside && x > 0 && z > 0)
-				quad(vertexOf[slot(x, y, z)], vertexOf[slot(x, y, z - 1)], vertexOf[slot(x - 1, y, z - 1)], vertexOf[slot(x - 1, y, z)], !inside);
-			if ((f[right] < 0) != inside && y > 0 && z > 0)
-				quad(vertexOf[slot(x, y, z)], vertexOf[slot(x, y - 1, z)], vertexOf[slot(x, y - 1, z - 1)], vertexOf[slot(x, y, z - 1)], !inside);
-			if ((f[back] < 0) != inside && x > 0 && y > 0)
-				quad(vertexOf[slot(x, y, z)], vertexOf[slot(x - 1, y, z)], vertexOf[slot(x - 1, y - 1, z)], vertexOf[slot(x, y - 1, z)], !inside);
-		}
-	}
 }

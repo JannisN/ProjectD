@@ -5,6 +5,8 @@ module sandbox.main;
 // Environment variables:
 //   SANDBOX_VALIDATION=1        vulkan validation layer
 //   SANDBOX_SIZE=1920x1080      size of the window
+//   SANDBOX_NO_HUD=1            no text and tools on the screen, for pictures
+//   SANDBOX_NO_TESSELLATION=1   coarser ground near the camera, for slow graphics cards
 // For tests without a screen (a script instead of a player, see demo.d):
 //   SANDBOX_HEADLESS=1 SANDBOX_DEMO=dam SANDBOX_CAPTURE=picture.ppm
 
@@ -15,7 +17,8 @@ import functions : writeln;
 import font;
 import sandbox.math;
 import sandbox.terrain;
-import sandbox.water : meshWater, meshOcean;
+import sandbox.display;
+import sandbox.water : meshWater, waterPatches;
 import sandbox.simulation;
 import sandbox.player : Controls;
 import sandbox.game;
@@ -97,6 +100,12 @@ struct App {
 		hud.font = AsciiBitfont(fontFile);
 		game.start();
 		glfwGetFramebufferSize(window.window, &width, &height);
+		const(char)* scale = getenv("SANDBOX_SCALE"); // of the size of the picture, does not change then
+		if (scale !is null) sscanf(scale, "%f", &renderer.fixedScale);
+		else if (flag("SANDBOX_HEADLESS")) {
+			renderer.fixedScale = 1;
+			renderer.wholeShadows = true;
+		}
 		if (flag("SANDBOX_HEADLESS")) return renderer.initialize(headless, width, height);
 		return renderer.initialize(window, width, height);
 	}
@@ -186,35 +195,42 @@ struct App {
 	}
 
 	int firstChunk;
-	bool drawFrame(float t, float framesPerSecond) {
+	// seconds: since the last one
+	bool drawFrame(float t, float framesPerSecond, float seconds) {
 		int w, h;
 		glfwGetFramebufferSize(window.window, &w, &h);
 		if (w <= 0 || h <= 0) return false; // minimized
 		if (renderer.needsResize || w != renderer.extent.width || h != renderer.extent.height) renderer.resize(w, h);
 		renderer.beginFrame();
-		if (renderer.ocean is null) {
-			meshOcean(mesh);
-			renderer.setOcean(mesh);
-		}
+		followTerrain(seconds);
 		// a few chunks per frame, so that landslides do not make it stutter. The others are shown a bit later
-		int dirty = 0, budget = 6;
-		foreach (c; 0 .. chunkCount) dirty += chunkDirty[c];
-		if (dirty > 60) budget = dirty; // a new world
+		int dirty = 0, budget = 10;
+		foreach (c; 0 .. chunkCount) dirty += meshDirty[c] > 0;
+		if (dirty > 60 || seconds >= 1) budget = dirty; // a new world
 		foreach (n; 0 .. chunkCount) {
 			int c = (firstChunk + n) % chunkCount;
-			if (!chunkDirty[c]) continue;
+			if (!meshDirty[c]) continue;
 			if (budget-- == 0) {
 				firstChunk = c;
 				break;
 			}
-			chunkDirty[c] = false;
-			meshChunk(c, mesh);
+			meshChunk(c, mesh, meshDirty[c] == 2);
+			meshDirty[c] = 0;
 			renderer.setChunk(c, mesh);
 		}
 		meshWater(water);
 		scene.water = &water;
 		hud.begin(w, h);
-		game.describe(scene, hud, t, framesPerSecond, renderer.drawnTriangles);
+		game.describe(scene, hud, t, framesPerSecond, renderer.drawnTriangles, renderer.gpuMilliseconds, renderer.scale);
+		if (flag("SANDBOX_NO_HUD")) {
+			scene.hud = null;
+			foreach (ref l; scene.ghosts) l.clear();
+		}
+		scene.moisture = followMoisture(seconds);
+		scene.field = shown;
+		scene.fieldChanges = &fieldChanges;
+		View view = View(scene.camera, cast(float)w / h);
+		waterPatches(scene.patches, scene.camera.position, (Vec3 center, float radius) => view.sees(center, radius));
 		return renderer.draw(scene);
 	}
 
@@ -237,7 +253,7 @@ struct App {
 				input.used();
 				game.simulationTime += (cast(float)(glfwGetTime() - before) * 1000 - game.simulationTime) * 0.05f;
 			}
-			if (!drawFrame(cast(float)(waiting / timeStep), framesPerSecond)) glfwWaitEventsTimeout(0.02);
+			if (!drawFrame(cast(float)(waiting / timeStep), framesPerSecond, min(cast(float)passed, 0.1f))) glfwWaitEventsTimeout(0.02);
 		}
 	}
 
@@ -253,10 +269,10 @@ struct App {
 		foreach (i; 0 .. steps) {
 			Input demoInput = demoStep(name, game, i);
 			game.update(demoInput);
-			if (i % 60 == 0 || i >= steps - 3) {
+			if (i == 0 || i >= steps - 14) {
 				window.update();
 				if (i == steps - 3) renderer.capture(file !is null ? file : "sandbox.ppm".ptr);
-				drawFrame(1, 60);
+				drawFrame(1, 60, i >= steps - 13 ? timeStep : 1);
 			}
 		}
 		char[256] buffer;

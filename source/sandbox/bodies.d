@@ -8,7 +8,7 @@ import object;
 import sandbox.math;
 import sandbox.shapes;
 
-enum Material : ubyte { wood, stone, metal, foam, explosive }
+enum Material : ubyte { wood, stone, metal, foam, explosive, bark, leaves }
 enum int materialCount = Material.max + 1;
 
 struct MaterialInfo {
@@ -25,6 +25,8 @@ immutable MaterialInfo[materialCount] materials = [
 	MaterialInfo("Metal", 3500, 0.45f, 0.15f, 60000, 14, Vec3(0.42f, 0.47f, 0.53f)),
 	MaterialInfo("Foam", 80, 0.7f, 0.5f, 1e9f, 5, Vec3(0.85f, 0.30f, 0.22f)),
 	MaterialInfo("Explosive", 1500, 0.6f, 0.1f, 1e9f, 1, Vec3(0.12f, 0.12f, 0.13f)),
+	MaterialInfo("Tree", 650, 0.7f, 0.05f, 14000, 9, Vec3(0.33f, 0.26f, 0.19f)),
+	MaterialInfo("Leaves", 12, 0.9f, 0, 20000, 4, Vec3(0.26f, 0.36f, 0.10f)),
 ];
 
 struct Part {
@@ -203,6 +205,7 @@ struct BodyHit {
 }
 
 BodyHit raycastBodies(Vec3 origin, Vec3 direction, float range, int ignore = -1) {
+	// (looks through leaves)
 	BodyHit hit;
 	hit.distance = range;
 	foreach (int i, ref b; bodies[]) {
@@ -211,6 +214,7 @@ BodyHit raycastBodies(Vec3 origin, Vec3 direction, float range, int ignore = -1)
 		float along = clamp(dot(o, direction), 0, range);
 		if ((direction * along - o).length > b.radius) continue;
 		foreach (int k, ref p; b.parts[]) {
+			if (p.material == Material.leaves) continue;
 			Vec3 c = b.toWorld(p.center) - origin;
 			along = clamp(dot(c, direction), 0, range);
 			if ((direction * along - c).lengthSquared > p.half.lengthSquared) continue;
